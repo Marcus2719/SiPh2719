@@ -1,3 +1,18 @@
+[21] Infrared Colloidal Quantum Dot Image Sensors
+[22] Colloidal quantum dot image sensors a new vision for infrared
+[22] Infrared Colloidal Quantum Dot Image Sensors
+[23] Near-Infrared CMOS Image Sensors Enabled by Colloidal Quantum Dot-Silicon Heterojunction
+[24] New Perspectives for Infrared Imaging Enabled by Colloidal Quantum Dots
+[24] Photosensors based on colloidal quantum dots
+[25] Advancements and Challenges in Colloidal Quantum Dot Infrared Photodetectors
+[26] Colloidal InSb Quantum Dots for Short-Wave Infrared Photodetection 
+[26] Recent Advances in Colloidal Quantum Dots-Based Shortwave Infrared Photodetectors	
+(PPT) ST Colloidal Quantum Dot Image Sensor Technology
+
+[22] Colloidal Quantum Dot Solar Cells Progressive Deposition Techniques and Future Prospects on Large-Area Fabrication
+[24] Colloidal quantum dot for infrared-absorbing solar cells
+
+
 想請你幫忙study這次的pixel 的design可能需要查一些paper:
 pixel pitch: 30um*30um voltage domain global shutter CMOS image sensor application:光學滑鼠
 這樣的產品為何需要:
