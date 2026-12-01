@@ -1,4 +1,9 @@
+[24] Printed quantum dot photodetectors for applications from the high-energy to the infrared region
+[26] Advancements in emerging materials for visible-to-infrared photodetectors: A comprehensive review
+
 Advances in colloidal quantum dot-based photodetectors
+
+
 [21] Infrared Colloidal Quantum Dot Image Sensors
 [22] Colloidal quantum dot image sensors a new vision for infrared
 [22] Infrared Colloidal Quantum Dot Image Sensors
