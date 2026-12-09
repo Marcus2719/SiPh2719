@@ -2,6 +2,11 @@ US12078857B2 - Integrated germanium photodetector with silicon nitride launch wa
 
 US12349472B2 - Silicon nitride waveguide coupled photodiode
 
+Background of the Invention
+Detailed Description of the Invention
+Prior Art Comparison
+Claims
+
 [26] Advancements in emerging materials for visible-to-infrared photodetectors A comprehensive review
 
 [26] Advances in colloidal quantum dot-based photodetectors
