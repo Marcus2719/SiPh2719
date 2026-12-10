@@ -1,0 +1,107 @@
+# ==============================================================================
+# Lumerical FDTD / MODE Script (.lsf)
+# Tapered Archimedean Spiral SiN Waveguide + 50 um Straight Access Waveguide
+# ==============================================================================
+
+clear;
+deleteall;
+
+# --- 1. User-Defined Parameters ---
+mat_name = "Si3N4 (Silicon Nitride) - Luke"; # Ensure material exists in database
+z_span   = 0.4e-6;    # Waveguide thickness (400 nm)
+z_center = 0.0;
+
+# Spiral Geometry
+r_start  = 15e-6;     # Inner core radius (15 um)
+r_end    = 60e-6;     # Outer radius (60 um)
+N_turns  = 3.5;       # Number of spiral turns
+
+# Tapered Widths (Linear taper from outer edge to inner core)
+w_outer  = 1.2e-6;    # Width at outer end & straight waveguide (1.2 um)
+w_core   = 0.5e-6;    # Width at inner core termination (0.5 um)
+
+# Straight Access Waveguide
+L_straight = 50e-6;   # Length of straight waveguide (50 um)
+
+# Discretization Resolution
+N_pts    = 1000;      # Number of polygon points along the spiral
+
+# --- 2. Spiral & Taper Calculations ---
+theta_max = 2 * pi * N_turns;
+theta = linspace(0, theta_max, N_pts);
+
+# Archimedean spiral radius: r(theta) = a + b * theta
+b = (r_end - r_start) / theta_max;
+r = r_start + b * theta;
+
+# Centerline coordinates
+x_c = r * cos(theta);
+y_c = r * sin(theta);
+
+# Linearly varying width from w_core (at theta=0) to w_outer (at theta=theta_max)
+w = w_core + (w_outer - w_core) * (theta / theta_max);
+
+# Analytical tangent vector (dx/dtheta, dy/dtheta) for exact normal offset
+dx_dth = b * cos(theta) - r * sin(theta);
+dy_dth = b * sin(theta) + r * cos(theta);
+ds_dth = sqrt(dx_dth^2 + dy_dth^2);
+
+# Unit normal vector pointing outward from spiral center
+nx =  dy_dth / ds_dth;
+ny = -dx_dth / ds_dth;
+
+# Outer and inner boundary curves
+x_out = x_c + (w / 2) * nx;
+y_out = y_c + (w / 2) * ny;
+
+x_in  = x_c - (w / 2) * nx;
+y_in  = y_c - (w / 2) * ny;
+
+# Combine into a single closed polygon vertex array [N_pts*2, 2]
+V_spiral = matrix(2 * N_pts, 2);
+V_spiral(1:N_pts, 1) = x_out;
+V_spiral(1:N_pts, 2) = y_out;
+
+# Trace inner boundary in reverse order to close the loop cleanly
+V_spiral((N_pts+1):(2*N_pts), 1) = flip(x_in, 1);
+V_spiral((N_pts+1):(2*N_pts), 2) = flip(y_in, 1);
+
+# --- 3. Build Spiral Polygon in Lumerical ---
+addpoly;
+set("name", "SiN_Archimedean_Spiral");
+set("material", mat_name);
+set("x", 0);
+set("y", 0);
+set("z", z_center);
+set("z span", z_span);
+set("vertices", V_spiral);
+
+# --- 4. Build 50 um Straight Waveguide Tangent to Outer Face ---
+# Extract outer endpoint position and unit tangent vector
+x_end  = x_c(N_pts);
+y_end  = y_c(N_pts);
+tx_end = dx_dth(N_pts) / ds_dth(N_pts);
+ty_end = dy_dth(N_pts) / ds_dth(N_pts);
+
+# Angle of the tangent vector in degrees
+angle_deg = atan2(ty_end, tx_end) * 180 / pi;
+
+# Center coordinates of the straight waveguide extending outward along tangent
+x_str_center = x_end + (L_straight / 2) * tx_end;
+y_str_center = y_end + (L_straight / 2) * ty_end;
+
+addrect;
+set("name", "SiN_Straight_Waveguide");
+set("material", mat_name);
+set("x", x_str_center);
+set("y", y_str_center);
+set("x span", L_straight);
+set("y span", w_outer);
+set("z", z_center);
+set("z span", z_span);
+set("first axis", "z");
+set("rotation 1", angle_deg);
+
+# --- 5. Group Structures ---
+selectall;
+addtogroup("Tapered_SiN_Spiral_Device");
