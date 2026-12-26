@@ -1,0 +1,693 @@
+# =========================================================================
+# Ansys Lumerical 2026 R1 3D FDTD: Straight (10 um outside Ge) -> Square Spiral
+# Input WG enters along bottom outer arm (near min-y of Ge pad) -> Zero Crossover
+# Tapered Constant-Index SiN WG (n=2.0) inside Recessed Square Ge Pad (1.0 um gap)
+# Sequence: 1) Check Materials & Export Fig0a-Fig0e -> 2) Run TE -> 3) Run TM
+# =========================================================================
+newproject; clc; clear;
+out_dir = "M:/Lumerical/Spiral/Saved_results";
+system('if not exist "M:\Lumerical\Spiral\Saved_results" mkdir "M:\Lumerical\Spiral\Saved_results"');
+
+# --- 1. Broadband & Geometric Parameters ---
+lambda_min = 1.26e-6;      # O-band start (1260 nm)
+lambda_max = 1.565e-6;     # C-band end (1565 nm)
+n_freq = 5;                # Fast preview (5 pts) | Accurate: 16
+sim_time_full = 2800e-15;  # Fast preview (2.8 ps) | Accurate: 5500e-15
+
+h_wg = 400e-9;             # SiN thickness (400 nm)
+w_start = 400e-9;          # Initial SiN width at input & Ge entry (400 nm)
+w_end = 220e-9;            # Final SiN width at square spiral core (250 nm)
+gap_sio2 = 150e-9;         # Vertical SiO2 gap between SiN bottom and Ge top (120 nm)
+
+h_ge = 300e-9;             # Ge thickness (300 nm)
+h_ge_recess = 70e-9;       # Ge recessed 70 nm into top of 220 nm SOI
+h_soi = 220e-9;            # TF Si (SOI) thickness (220 nm)
+h_box_sio2 = 2.0e-6;       # 2.0 um SiO2 BOX thickness
+
+w_ge = 30e-6;              # Main square Ge pad width (30 um x 30 um)
+R_ge = 0.5 * w_ge;         # 15.0 um half-width of square Ge pad
+
+# Square spiral parameters (1.0 um uniform lateral gap from SiN outer edge to square Ge edge)
+x_center = 0.0;
+y_center = 0.0;
+side_gap_ge = 1.0e-6;      # 1.0 um lateral clearance to square Ge boundary
+R_sq_max = R_ge - side_gap_ge - 0.5 * w_start;  # 13.8 um half-span (uniform 1.0 um gap on all 4 sides)
+
+n_sq_turns = 2.5;          # Inward square loops toward core (2.5 turns)
+sq_pitch = 2.8e-6;         # Tuned pitch for 13.8 um half-span & 2.5 turns
+R_arc_bend = 3.2e-6;       # Circular core radius of hybrid 90-deg bend (3.2 um)
+theta_euler = pi / 12;     # 15-deg Euler transition on each side (60-deg circular arc)
+pts_per_um = 10;           # Fine sampling along straight & curved segments
+
+L_outside_ge = 10.0e-6;    # Straight input WG extension outside left edge of Ge pad (10 um)
+n_sin = 2.0;               # Constant Si3N4 refractive index
+n_sio2 = 1.444;            # Constant SiO2 refractive index
+
+# --- 1b. Verify & Copy Write-Protected Database Materials (Ge & Si) ---
+mat_ge_base = "Ge (Germanium) - Palik";
+mat_si_base = "Si (Silicon) - Palik";
+mat_list = getmaterial;
+
+if (findstring(mat_list, mat_ge_base) == -1) {
+    ?"ERROR: '" + mat_ge_base + "' not found in Lumerical Material Database!";
+    mat_ge = mat_ge_base;
+} else {
+    mat_ge = copymaterial(mat_ge_base);
+    setmaterial(mat_ge, "tolerance", 0.005);
+    setmaterial(mat_ge, "max coefficients", 10);
+}
+
+if (findstring(mat_list, mat_si_base) == -1) {
+    ?"ERROR: '" + mat_si_base + "' not found in Lumerical Material Database!";
+    mat_si = mat_si_base;
+} else {
+    mat_si = copymaterial(mat_si_base);
+    setmaterial(mat_si, "tolerance", 0.001);
+    setmaterial(mat_si, "max coefficients", 8);
+}
+
+# --- 2. Precompute Unit 90-deg Euler + Circular + Euler Bend Template ---
+L_eul = 2 * R_arc_bend * theta_euler;
+n_eul = 25;
+n_arc = 40;
+
+# Euler entry: theta from 0 to theta_euler
+s_e1 = linspace(0, L_eul, n_eul);
+ds_e = L_eul / (n_eul - 1);
+xe1 = zeros(n_eul, 1);
+ye1 = zeros(n_eul, 1);
+for (j = 2:n_eul) {
+    s_mid = 0.5 * (s_e1(j-1) + s_e1(j));
+    th_mid = (s_mid^2) / (2 * R_arc_bend * L_eul);
+    xe1(j) = xe1(j-1) + ds_e * cos(th_mid);
+    ye1(j) = ye1(j-1) + ds_e * sin(th_mid);
+}
+
+# Circular middle arc: theta from theta_euler to (pi/2 - theta_euler)
+th_c = linspace(theta_euler, 0.5*pi - theta_euler, n_arc);
+xc_mid = xe1(n_eul) + R_arc_bend * (sin(th_c) - sin(theta_euler));
+yc_mid = ye1(n_eul) + R_arc_bend * (cos(theta_euler) - cos(th_c));
+
+# Euler exit: symmetric reflection of Euler entry across y = x
+xe2 = zeros(n_eul, 1);
+ye2 = zeros(n_eul, 1);
+for (j = 1:n_eul) {
+    idx_rev = n_eul - j + 1;
+    xe2(j) = xc_mid(n_arc) + (ye1(n_eul) - ye1(idx_rev));
+    ye2(j) = yc_mid(n_arc) + (xe1(n_eul) - xe1(idx_rev));
+}
+
+# Stitch template and shift so sharp corner intersection is at (0,0)
+xb_loc = [xe1(1:n_eul-1); xc_mid(1:n_arc-1); xe2];
+yb_loc = [ye1(1:n_eul-1); yc_mid(1:n_arc-1); ye2];
+d_setback = xb_loc(length(xb_loc));   # Tangent setback distance from corner (~3.76 um)
+xb_loc = xb_loc - d_setback;
+N_bend = length(xb_loc);
+
+# --- 3. Generate One-Way Inward Square Spiral from Bottom-Left Entry ---
+x_entry = x_center - R_sq_max;
+y_entry = y_center - R_sq_max;  # Enters near bottom (min-y) of square Ge pad -> zero crossover
+
+cx = [-R_sq_max;  R_sq_max];
+cy = [-R_sq_max; -R_sq_max];
+
+x_lo = -R_sq_max;
+x_hi =  R_sq_max;
+y_lo = -R_sq_max + sq_pitch;
+y_hi =  R_sq_max;
+
+max_legs = round(4 * n_sq_turns);
+for (leg = 0 : max_legs - 1) {
+    if ((x_hi - x_lo) <= 2.1 * d_setback) { break; }
+    if ((y_hi - y_lo) <= 2.1 * d_setback) { break; }
+    mode = mod(leg, 4);
+    if (mode == 0) {
+        cx = [cx; x_hi];
+        cy = [cy; y_hi];
+        x_hi = x_hi - sq_pitch;
+    } else {
+        if (mode == 1) {
+            cx = [cx; x_lo];
+            cy = [cy; y_hi];
+            y_hi = y_hi - sq_pitch;
+        } else {
+            if (mode == 2) {
+                cx = [cx; x_lo];
+                cy = [cy; y_lo];
+                x_lo = x_lo + sq_pitch;
+            } else {
+                cx = [cx; x_hi];
+                cy = [cy; y_lo];
+                y_lo = y_lo + sq_pitch;
+            }
+        }
+    }
+}
+
+# Shift square spiral vertices to (x_center, y_center)
+cx = cx + x_center;
+cy = cy + y_center;
+N_vtx = length(cx);
+
+# Replace interior 90-deg vertices (k = 2 .. N_vtx-1) with Euler-Circular-Euler bends
+x_sp = cx(1);
+y_sp = cy(1);
+p_prev_x = cx(1);
+p_prev_y = cy(1);
+
+for (k = 2 : N_vtx - 1) {
+    vx = cx(k); vy = cy(k);
+    dx_in = vx - cx(k-1);
+    dy_in = vy - cy(k-1);
+    L_in = sqrt(dx_in^2 + dy_in^2);
+    ux = dx_in / L_in;
+    uy = dy_in / L_in;
+
+    dx_out = cx(k+1) - vx;
+    dy_out = cy(k+1) - vy;
+    L_out = sqrt(dx_out^2 + dy_out^2);
+    wx = dx_out / L_out;
+    wy = dy_out / L_out;
+
+    scale_b = min([1.0, 0.45 * L_in / d_setback, 0.45 * L_out / d_setback]);
+
+    xb_k = vx + scale_b * (xb_loc * ux + yb_loc * wx);
+    yb_k = vy + scale_b * (xb_loc * uy + yb_loc * wy);
+
+    seg_len = sqrt((xb_k(1) - p_prev_x)^2 + (yb_k(1) - p_prev_y)^2);
+    n_seg = max([2, round(seg_len * pts_per_um * 1e6)]);
+    xs = linspace(p_prev_x, xb_k(1), n_seg);
+    ys = linspace(p_prev_y, yb_k(1), n_seg);
+
+    x_sp = [x_sp; xs(2:n_seg); xb_k(2:N_bend)];
+    y_sp = [y_sp; ys(2:n_seg); yb_k(2:N_bend)];
+
+    p_prev_x = xb_k(N_bend);
+    p_prev_y = yb_k(N_bend);
+}
+
+# Final straight segment from last bend exit to inner core endpoint
+seg_last = sqrt((cx(N_vtx) - p_prev_x)^2 + (cy(N_vtx) - p_prev_y)^2);
+n_last = max([2, round(seg_last * pts_per_um * 1e6)]);
+xs_last = linspace(p_prev_x, cx(N_vtx), n_last);
+ys_last = linspace(p_prev_y, cy(N_vtx), n_last);
+x_sp = [x_sp; xs_last(2:n_last)];
+y_sp = [y_sp; ys_last(2:n_last)];
+
+# Prepend straight input waveguide extending 10 um outside the left edge of Ge pad
+x_ge_left = x_center - R_ge;
+x_wg_start = x_ge_left - L_outside_ge;
+L_straight_tot = x_entry - x_wg_start;
+n_str = max([10, round(L_straight_tot * pts_per_um * 1e6)]);
+x_str = linspace(x_wg_start, x_entry, n_str);
+y_str = matrix(n_str, 1) + y_entry;
+
+x_c = [x_str(1:n_str-1); x_sp];
+y_c = [y_str(1:n_str-1); y_sp];
+N_tot = length(x_c);
+
+# Cumulative arc length s along propagation path
+s = zeros(N_tot, 1);
+for (i = 2:N_tot) {
+    ds_i = sqrt((x_c(i) - x_c(i-1))^2 + (y_c(i) - y_c(i-1))^2);
+    s(i) = s(i-1) + ds_i;
+}
+
+# Taper width from w_start -> w_end starting at spiral entry into the core
+s_taper_begin = L_straight_tot;
+s_taper_span = max([1e-9, s(N_tot) - s_taper_begin]);
+w_profile = matrix(N_tot, 1);
+for (i = 1:N_tot) {
+    if (s(i) <= s_taper_begin) {
+        w_profile(i) = w_start;
+    } else {
+        u = (s(i) - s_taper_begin) / s_taper_span;
+        w_profile(i) = w_start + (w_end - w_start) * u;
+    }
+}
+
+# Tangent and unit normal vectors for polygon ribbon
+tx = zeros(N_tot, 1);
+ty = zeros(N_tot, 1);
+for (i = 1:N_tot) {
+    if (i == 1) {
+        dx_i = x_c(2) - x_c(1);
+        dy_i = y_c(2) - y_c(1);
+    } else {
+        if (i == N_tot) {
+            dx_i = x_c(N_tot) - x_c(N_tot-1);
+            dy_i = y_c(N_tot) - y_c(N_tot-1);
+        } else {
+            dx_i = x_c(i+1) - x_c(i-1);
+            dy_i = y_c(i+1) - y_c(i-1);
+        }
+    }
+    norm_i = sqrt(dx_i^2 + dy_i^2) + 1e-30;
+    tx(i) = dx_i / norm_i;
+    ty(i) = dy_i / norm_i;
+}
+nx = -ty;
+ny =  tx;
+
+V = matrix(2 * N_tot, 2);
+for (i = 1:N_tot) {
+    V(i, 1) = x_c(i) + 0.5 * w_profile(i) * nx(i);
+    V(i, 2) = y_c(i) + 0.5 * w_profile(i) * ny(i);
+    V(2*N_tot - i + 1, 1) = x_c(i) - 0.5 * w_profile(i) * nx(i);
+    V(2*N_tot - i + 1, 2) = y_c(i) - 0.5 * w_profile(i) * ny(i);
+}
+
+# Simulation domain bounds
+x_min_dev = min([min(x_c), x_center - R_ge]) - 2.2e-6;
+x_max_dev = max([max(x_c), x_center + R_ge]) + 2.2e-6;
+y_min_dev = min([min(y_c), y_center - R_ge]) - 2.2e-6;
+y_max_dev = max([max(y_c), y_center + R_ge]) + 2.2e-6;
+
+# --- 4. Build Material Stack ---
+z_ge_top = -0.5 * h_wg - gap_sio2;
+z_ge_bot = z_ge_top - h_ge;
+z_soi_top = z_ge_bot + h_ge_recess;
+z_soi_bot = z_soi_top - h_soi;
+z_box_top = z_soi_bot;
+z_box_bot = z_box_top - h_box_sio2;
+
+x_bg = 0.5 * (x_min_dev + x_max_dev);
+y_bg = 0.5 * (y_min_dev + y_max_dev);
+x_span_bg = (x_max_dev - x_min_dev) + 16e-6;
+y_span_bg = (y_max_dev - y_min_dev) + 16e-6;
+
+# Background SiO2 Cladding
+addrect; set("name", "SiO2_Cladding");
+set("x", x_bg); set("y", y_bg); set("z", 0);
+set("x span", x_span_bg); set("y span", y_span_bg); set("z span", 14e-6);
+set("index", n_sio2);
+set("override mesh order from material database", 1); set("mesh order", 5);
+
+# Handle Silicon Substrate
+
+addrect; set("name", "Si_Handle_Substrate");
+set("x", x_bg); set("y", y_bg);
+set("x span", x_span_bg); set("y span", y_span_bg);
+set("z max", z_box_bot); set("z min", z_box_bot - 5.0e-6);
+set("material", mat_si);
+set("override mesh order from material database", 1); set("mesh order", 4);
+
+# 2 um Buried Oxide (BOX)
+
+addrect; set("name", "BOX_SiO2_2um");
+set("x", x_bg); set("y", y_bg);
+set("x span", x_span_bg); set("y span", y_span_bg);
+set("z max", z_box_top); set("z min", z_box_bot);
+set("index", n_sio2);
+set("override mesh order from material database", 1); set("mesh order", 3);
+
+# 220 nm TF Si (SOI) Strip
+
+addrect; set("name", "SOI_220nm_Y_Strip");
+set("x min", x_center - R_ge); set("x max", x_center + R_ge);
+set("y", y_bg); set("y span", y_span_bg);
+set("z max", z_soi_top); set("z min", z_soi_bot);
+set("material", mat_si);
+set("override mesh order from material database", 1); set("mesh order", 2);
+
+# Main Square Ge Pad (30 um x 30 um, 300 nm thick, recessed 70 nm into SOI)
+
+addrect; set("name", "Recessed_Square_Ge_Pad");
+set("x min", x_center - R_ge); set("x max", x_center + R_ge);
+set("y min", y_center - R_ge); set("y max", y_center + R_ge);
+set("z max", z_ge_top); set("z min", z_ge_bot);
+set("material", mat_ge);
+set("override mesh order from material database", 1); set("mesh order", 1);
+
+# Tapered Constant-Index SiN Square-Spiral Waveguide (n = 2.0)
+
+addpoly; set("name", "SiN_Tapered_Square_Spiral");
+set("vertices", V);
+set("z", 0); set("z span", h_wg);
+set("index", n_sin);
+set("override mesh order from material database", 1); set("mesh order", 1);
+
+# --- 5. Setup 3D FDTD & Mesh Override ---
+
+z_sim_min = z_box_bot - 0.5e-6;
+z_sim_max = 0.5 * h_wg + 1.4e-6;
+addfdtd;
+set("dimension", "3D");
+set("x min", x_min_dev); set("x max", x_max_dev);
+set("y min", y_min_dev); set("y max", y_max_dev);
+set("z min", z_sim_min); set("z max", z_sim_max);
+set("mesh accuracy", 1);
+set("simulation time", 1e-15); # Initial 1 fs mesh-only pass to export index plots first
+set("auto shutoff min", 1e-4);
+addmesh; set("name", "Gap_Ge_SOI_Mesh");
+set("x min", x_center - R_ge - 0.5e-6); set("x max", x_center + R_ge + 0.5e-6);
+set("y min", y_min_dev); set("y max", y_max_dev);
+set("z min", z_soi_bot - 20e-9); set("z max", 0.5 * h_wg + 20e-9);
+set("override x mesh", 0); set("override y mesh", 0); set("override z mesh", 1);
+set("dz", 10e-9);
+
+# --- 6. Source & 3D Field Monitors ---
+
+setglobalmonitor("frequency points", n_freq);
+x_refl = x_wg_start + 1.5e-6;  # 8.5 um outside left Ge edge (in SiO2 cladding)
+x_src  = x_wg_start + 3.0e-6;  # 7.0 um outside left Ge edge (in SiO2 cladding)
+addmode; set("name", "Input_Source");
+set("injection axis", "x-axis"); set("direction", "Forward");
+set("x", x_src); set("y", y_entry); set("y span", 2.4e-6);
+set("z", 0); set("z span", 2.0e-6);
+set("wavelength start", lambda_min); set("wavelength stop", lambda_max);
+set("mode selection", "fundamental TE mode");
+
+# XY Index Monitor at SiN WG plane (z = 0)
+
+addindex; set("name", "Struct_Index_SiN_XY");
+set("monitor type", "2D Z-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y min", y_min_dev + 0.8e-6); set("y max", y_max_dev - 0.8e-6);
+set("z", 0);
+
+# XY Index Monitor near Top of Germanium Pad (z = z_ge_top - 20 nm)
+
+addindex; set("name", "Struct_Index_Ge_XY");
+set("monitor type", "2D Z-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y min", y_min_dev + 0.8e-6); set("y max", y_max_dev - 0.8e-6);
+set("z", z_ge_top - 20e-9);
+
+# XZ Index Monitor along Input WG (y = y_entry)
+
+addindex; set("name", "Struct_Index_XZ");
+set("monitor type", "2D Y-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y", y_entry);
+set("z min", z_sim_min + 0.1e-6); set("z max", z_sim_max - 0.1e-6);
+
+# XZ Index Monitor at Middle of Germanium Pad (y = y_center = 0)
+
+addindex; set("name", "Struct_Index_XZ_Mid");
+set("monitor type", "2D Y-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y", y_center);
+set("z min", z_sim_min + 0.1e-6); set("z max", z_sim_max - 0.1e-6);
+
+# YZ Index Monitor at Middle of Germanium Pad (x = x_center = 0)
+
+addindex; set("name", "Struct_Index_YZ");
+set("monitor type", "2D X-normal");
+set("x", x_center);
+set("y min", y_min_dev + 0.8e-6); set("y max", y_max_dev - 0.8e-6);
+set("z min", z_sim_min + 0.1e-6); set("z max", z_sim_max - 0.1e-6);
+
+# A. Input Reflectance Monitor (measures oxide-to-Ge transition + spiral reflection)
+
+adddftmonitor; set("name", "Reflectance_Monitor");
+set("monitor type", "2D X-normal");
+set("x", x_refl); set("y", y_entry); set("y span", 2.4e-6);
+set("z", 0); set("z span", 2.0e-6);
+
+# B. SiN Waveguide XY Electric Field Monitor
+
+adddftmonitor; set("name", "SiN_WG_XY_Efield");
+set("monitor type", "2D Z-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y min", y_min_dev + 0.8e-6); set("y max", y_max_dev - 0.8e-6);
+set("z", 0);
+set("override global monitor settings", 1); set("use source limits", 1); set("frequency points", 3);
+set("output Hx", 0); set("output Hy", 0); set("output Hz", 0);
+set("output Px", 0); set("output Py", 0); set("output Pz", 0);
+
+# C. Side-View XZ Electric Field Monitor (y = y_entry)
+
+adddftmonitor; set("name", "SideView_XZ_Efield");
+set("monitor type", "2D Y-normal");
+set("x min", x_min_dev + 0.8e-6); set("x max", x_max_dev - 0.8e-6);
+set("y", y_entry);
+set("z min", z_sim_min + 0.1e-6); set("z max", z_sim_max - 0.1e-6);
+set("override global monitor settings", 1); set("use source limits", 1); set("frequency points", 3);
+set("output Hx", 0); set("output Hy", 0); set("output Hz", 0);
+set("output Px", 0); set("output Py", 0); set("output Pz", 0);
+
+# D. Cross-Section YZ Electric Field Monitor (x = x_center)
+
+adddftmonitor; set("name", "CrossSection_YZ_Efield");
+set("monitor type", "2D X-normal");
+set("x", x_center);
+set("y min", y_min_dev + 0.8e-6); set("y max", y_max_dev - 0.8e-6);
+set("z min", z_sim_min + 0.1e-6); set("z max", z_sim_max - 0.1e-6);
+set("override global monitor settings", 1); set("use source limits", 1); set("frequency points", 3);
+set("output Hx", 0); set("output Hy", 0); set("output Hz", 0);
+set("output Px", 0); set("output Py", 0); set("output Pz", 0);
+
+# E. 3D Electric Field Monitor covering the Square Ge Pad
+
+adddftmonitor; set("name", "Ge_3D_Field");
+set("monitor type", "3D");
+set("x min", x_center - R_ge); set("x max", x_center + R_ge);
+set("y min", y_center - R_ge); set("y max", y_center + R_ge);
+set("z min", z_ge_bot); set("z max", z_ge_top);
+set("output Hx", 0); set("output Hy", 0); set("output Hz", 0);
+set("output Px", 0); set("output Py", 0); set("output Pz", 0);
+
+# F. Expanded 6-Sided Transmission Box
+
+x_tbox_min = x_src - 0.4e-6;
+x_tbox_max = x_center + R_ge + 1.5e-6;
+y_tbox_min = min([y_entry - 1.8e-6, y_center - R_ge - 1.5e-6]);
+y_tbox_max = y_center + R_ge + 1.5e-6;
+z_tbox_min = z_soi_bot - 0.3e-6;
+z_tbox_max = 0.5 * h_wg + 1.1e-6;
+addobject("trans_box"); set("name", "Total_Abs_Box");
+select("Total_Abs_Box");
+set("x", 0.5 * (x_tbox_min + x_tbox_max)); set("x span", x_tbox_max - x_tbox_min);
+set("y", 0.5 * (y_tbox_min + y_tbox_max)); set("y span", y_tbox_max - y_tbox_min);
+set("z", 0.5 * (z_tbox_min + z_tbox_max)); set("z span", z_tbox_max - z_tbox_min);
+
+# --- 7. Configure GPU Solver, Check Material Dispersion & Export Index Figures FIRST ---
+
+setdevice("GPU");
+sim_req = runsystemcheck("FDTD", "GPU");
+if (isfield(sim_req, "GPU_Memory")) {
+?"Estimated Max GPU VRAM (GB): " + num2str(sim_req.GPU_Memory.Maximum_Bytes / 1e9);
+}
+
+# Pre-check FDTD multi-coefficient material dispersion (n + ik) across 1260 - 1565 nm
+
+f_chk = linspace(c / lambda_max, c / lambda_min, 25);
+lam_chk_nm = (c / f_chk) * 1e9;
+n_ge_fit = getfdtdindex(mat_ge, f_chk, min(f_chk), max(f_chk));
+n_si_fit = getfdtdindex(mat_si, f_chk, min(f_chk), max(f_chk));
+n_sin_fit = matrix(length(f_chk), 1) + n_sin;
+n_sio2_fit = matrix(length(f_chk), 1) + n_sio2;
+?"=== MATERIAL DISPERSION CHECK (n + ik) ===";
+for (m = 1:6:length(lam_chk_nm)) {
+?"Lambda = " + num2str(round(lam_chk_nm(m))) + " nm | Ge: " + num2str(real(n_ge_fit(m))) + "+i*" + num2str(imag(n_ge_fit(m))) + " | Si: " + num2str(real(n_si_fit(m))) + "+i*" + num2str(imag(n_si_fit(m))) + " | SiN: " + num2str(n_sin) + " | SiO2: " + num2str(n_sio2);
+}
+plot(lam_chk_nm, real(n_ge_fit), imag(n_ge_fit), real(n_si_fit), n_sin_fit, n_sio2_fit, "Wavelength (nm)", "Refractive Index / Extinction (n, k)", "FDTD Material Dispersion Fit Check");
+legend("Ge (n)", "Ge (k)", "Si (n)", "SiN (n = 2.0)", "SiO2 (n = 1.444)");
+setplot("x min", 1260); setplot("x max", 1565);
+exportfigure(out_dir + "/Fig0e_Material_Dispersion_nk.png");
+?"Running 1 fs mesh pass to export spatial index figures first...";
+save(out_dir + "/broadband_Ge_square_spiral_index_check.fsp");
+run;
+
+# 1) Top-view SiN WG XY index (z = 0)
+
+n_sin_res = getresult("Struct_Index_SiN_XY", "index");
+n_sin_xy_2d = real(pinch(n_sin_res.index_x));
+image(n_sin_res.x * 1e6, n_sin_res.y * 1e6, n_sin_xy_2d, "x (um)", "y (um)", "Euler-Arc-Euler Square-Spiral SiN Index (XY, z = 0)");
+exportfigure(out_dir + "/Fig0a_Square_Spiral_TopView_XY.png");
+
+# 2) Top-view Ge Pad XY index (top of Ge pad)
+
+n_ge_res = getresult("Struct_Index_Ge_XY", "index");
+n_ge_xy_2d = real(pinch(n_ge_res.index_x));
+image(n_ge_res.x * 1e6, n_ge_res.y * 1e6, n_ge_xy_2d, "x (um)", "y (um)", "Square Ge Pad Top-View Index (XY, Top of Pad)");
+exportfigure(out_dir + "/Fig0b_Ge_Pad_TopView_XY.png");
+
+# 3) Overlap of SiN XY index and Ge Pad XY index (coverage & 10 um input extension check)
+
+n_overlap_xy_2d = n_sin_xy_2d + n_ge_xy_2d;
+image(n_sin_res.x * 1e6, n_sin_res.y * 1e6, n_overlap_xy_2d, "x (um)", "y (um)", "Overlap Index (XY): SiN Spiral (10 um outside) + Square Ge Pad");
+exportfigure(out_dir + "/Fig0b_overlap_SiN_Ge_TopView_XY.png");
+
+# 4) Side-view XZ index at input waveguide (y = y_entry)
+
+n_xz_res = getresult("Struct_Index_XZ", "index");
+image(n_xz_res.x * 1e6, n_xz_res.z * 1e6, real(pinch(n_xz_res.index_x)), "x (um)", "z (um)", "Stack Side-View Index (XZ at y_entry) - X Cutoff TF Si");
+exportfigure(out_dir + "/Fig0c_Structure_SideView_XZ.png");
+
+# 5) Side-view XZ index at middle of Germanium pad (y = y_center = 0)
+
+n_xz_mid_res = getresult("Struct_Index_XZ_Mid", "index");
+image(n_xz_mid_res.x * 1e6, n_xz_mid_res.z * 1e6, real(pinch(n_xz_mid_res.index_x)), "x (um)", "z (um)", "Stack Side-View Index (XZ at Ge Center y = 0)");
+exportfigure(out_dir + "/Fig0c_mid_Structure_SideView_XZ_Y0.png");
+
+# 6) Cross-section YZ index at middle of Germanium pad (x = x_center = 0)
+
+n_yz_res = getresult("Struct_Index_YZ", "index");
+image(n_yz_res.y * 1e6, n_yz_res.z * 1e6, real(pinch(n_yz_res.index_x)), "y (um)", "z (um)", "Stack Cross-Section Index (YZ at Ge Center x = 0) - Continuous Y TF Si");
+exportfigure(out_dir + "/Fig0d_Structure_CrossSection_YZ.png");
+?"All index & dispersion figures (Fig0a, Fig0b, Fig0b_overlap, Fig0c, Fig0c_mid, Fig0d, Fig0e) exported to: " + out_dir;
+
+# Restore full FDTD simulation time before TE/TM runs
+
+switchtolayout;
+select("FDTD");
+set("simulation time", sim_time_full);
+
+# --- 8. Run Pass 1: Fundamental TE Mode ---
+
+save(out_dir + "/broadband_Ge_square_spiral_TE.fsp");
+?"Running TE Mode Fast Preview on GPU (Lumerical 2026 R1)...";
+run;
+runanalysis("Total_Abs_Box");
+f = getdata("Ge_3D_Field", "f");
+w_ang = 2 * pi * f;
+lambda_nm = (c / f) * 1e9;
+P_src = sourcepower(f);
+n_ge_complex = getfdtdindex(mat_ge, f, min(f), max(f));
+eps_imag_ge = imag(n_ge_complex^2);
+x_g = getdata("Ge_3D_Field", "x");
+y_g = getdata("Ge_3D_Field", "y");
+z_g = getdata("Ge_3D_Field", "z");
+E2_ge_TE = getelectric("Ge_3D_Field");
+Abs_TE_pct = matrix(length(f), 1);
+for (k = 1:length(f)) {
+E2_k = pinch(E2_ge_TE, 4, k);
+P_vol = 0.5 * eps0 * w_ang(k) * eps_imag_ge(k) * E2_k;
+P_int = integrate(P_vol, 1:3, x_g, y_g, z_g);
+Abs_TE_pct(k) = (P_int / P_src(k)) * 100;
+}
+R_TE = -transmission("Reflectance_Monitor");
+R_TE_dB = 10 * log10(abs(R_TE) + 1e-12);
+Tbox_TE_res = getresult("Total_Abs_Box", "T");
+TotAbs_TE_pct = (1 - Tbox_TE_res.T) * 100;
+Exy_TE = getelectric("SiN_WG_XY_Efield");
+x_xy = getdata("SiN_WG_XY_Efield", "x") * 1e6;
+y_xy = getdata("SiN_WG_XY_Efield", "y") * 1e6;
+E2_xy_TE = pinch(Exy_TE, 4, 2);
+E2_xy_TE_norm = E2_xy_TE / max(E2_xy_TE);
+Ex_xy_TE = real(pinch(getdata("SiN_WG_XY_Efield", "Ex"), 4, 2));
+Ex_xy_TE_norm = Ex_xy_TE / (max(abs(Ex_xy_TE)) + 1e-30);
+Ey_xy_TE = real(pinch(getdata("SiN_WG_XY_Efield", "Ey"), 4, 2));
+Ey_xy_TE_norm = Ey_xy_TE / (max(abs(Ey_xy_TE)) + 1e-30);
+Ez_xy_TE = real(pinch(getdata("SiN_WG_XY_Efield", "Ez"), 4, 2));
+Ez_xy_TE_norm = Ez_xy_TE / (max(abs(Ez_xy_TE)) + 1e-30);
+Exz_TE = getelectric("SideView_XZ_Efield");
+x_xz = getdata("SideView_XZ_Efield", "x") * 1e6;
+z_xz = getdata("SideView_XZ_Efield", "z") * 1e6;
+E2_xz_TE_norm = pinch(Exz_TE, 4, 2) / max(Exz_TE);
+Eyz_TE = getelectric("CrossSection_YZ_Efield");
+y_yz = getdata("CrossSection_YZ_Efield", "y") * 1e6;
+z_yz = getdata("CrossSection_YZ_Efield", "z") * 1e6;
+E2_yz_TE_norm = pinch(Eyz_TE, 4, 2) / max(Eyz_TE);
+
+# --- 9. Run Pass 2: Fundamental TM Mode ---
+
+switchtolayout;
+select("Input_Source");
+set("mode selection", "fundamental TM mode");
+updatesourcemode;
+save(out_dir + "/broadband_Ge_square_spiral_TM.fsp");
+?"Running TM Mode Fast Preview on GPU (Lumerical 2026 R1)...";
+run;
+runanalysis("Total_Abs_Box");
+E2_ge_TM = getelectric("Ge_3D_Field");
+Abs_TM_pct = matrix(length(f), 1);
+for (k = 1:length(f)) {
+E2_k = pinch(E2_ge_TM, 4, k);
+P_vol = 0.5 * eps0 * w_ang(k) * eps_imag_ge(k) * E2_k;
+P_int = integrate(P_vol, 1:3, x_g, y_g, z_g);
+Abs_TM_pct(k) = (P_int / P_src(k)) * 100;
+}
+R_TM = -transmission("Reflectance_Monitor");
+R_TM_dB = 10 * log10(abs(R_TM) + 1e-12);
+Tbox_TM_res = getresult("Total_Abs_Box", "T");
+TotAbs_TM_pct = (1 - Tbox_TM_res.T) * 100;
+Exy_TM = getelectric("SiN_WG_XY_Efield");
+E2_xy_TM_norm = pinch(Exy_TM, 4, 2) / max(Exy_TM);
+Ex_xy_TM = real(pinch(getdata("SiN_WG_XY_Efield", "Ex"), 4, 2));
+Ex_xy_TM_norm = Ex_xy_TM / (max(abs(Ex_xy_TM)) + 1e-30);
+Ez_xy_TM = real(pinch(getdata("SiN_WG_XY_Efield", "Ez"), 4, 2));
+Ez_xy_TM_norm = Ez_xy_TM / (max(abs(Ez_xy_TM)) + 1e-30);
+Exz_TM = getelectric("SideView_XZ_Efield");
+E2_xz_TM_norm = pinch(Exz_TM, 4, 2) / max(Exz_TM);
+Eyz_TM = getelectric("CrossSection_YZ_Efield");
+E2_yz_TM_norm = pinch(Eyz_TM, 4, 2) / max(Eyz_TM);
+
+# --- 10. Export CSV Summary ---
+
+csv_file = out_dir + "/square_spiral_broadband_results.csv";
+if (fileexists(csv_file)) { rm(csv_file); }
+write(csv_file, "Wavelength_nm,Ge_Abs_TE_pct,Tot_Abs_TE_pct,Ge_Abs_TM_pct,Tot_Abs_TM_pct,Refl_TE_dB,Refl_TM_dB");
+for (k = 1:length(lambda_nm)) {
+row_str = num2str(lambda_nm(k)) + "," + num2str(Abs_TE_pct(k)) + "," + num2str(TotAbs_TE_pct(k)) + "," + num2str(Abs_TM_pct(k)) + "," + num2str(TotAbs_TM_pct(k)) + "," + num2str(R_TE_dB(k)) + "," + num2str(R_TM_dB(k));
+write(csv_file, row_str);
+}
+
+# --- 11. Generate & Export Field & Spectrum Plots ---
+
+plot(lambda_nm, Abs_TE_pct, Abs_TM_pct, TotAbs_TE_pct, TotAbs_TM_pct, "Wavelength (nm)", "Absorption (%)", "Square-Spiral Ge vs Total Box Loss");
+legend("Ge TE", "Ge TM", "Total Box Loss TE", "Total Box Loss TM");
+setplot("y min", 0); setplot("y max", 105);
+setplot("x min", 1260); setplot("x max", 1565);
+exportfigure(out_dir + "/Fig1_Ge_Absorption_Spectrum.png");
+target_line = matrix(length(lambda_nm)) - 25;
+plot(lambda_nm, R_TE_dB, R_TM_dB, target_line, "Wavelength (nm)", "Reflectance (dB)", "Input Reflectance");
+legend("TE Mode", "TM Mode", "-25 dB Limit");
+setplot("y min", -50); setplot("y max", 0);
+setplot("x min", 1260); setplot("x max", 1565);
+exportfigure(out_dir + "/Fig2_Input_Reflectance_Spectrum.png");
+image(x_xy, y_xy, log10(E2_xy_TE_norm + 1e-6), "x (um)", "y (um)", "Normalized SiN WG XY log10(|E|^2) - TE");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig3a_SiN_WG_XY_NormLogE2_TE.png");
+image(x_xy, y_xy, log10(E2_xy_TM_norm + 1e-6), "x (um)", "y (um)", "Normalized SiN WG XY log10(|E|^2) - TM");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig4a_SiN_WG_XY_NormLogE2_TM.png");
+image(x_xy, y_xy, E2_xy_TE_norm, "x (um)", "y (um)", "Normalized SiN WG XY |E|^2 (Expanded Mode View) - TE");
+setplot("colorbar min", 0); setplot("colorbar max", 0.15);
+exportfigure(out_dir + "/Fig3b_SiN_WG_XY_NormLinearE2_TE.png");
+image(x_xy, y_xy, E2_xy_TM_norm, "x (um)", "y (um)", "Normalized SiN WG XY |E|^2 (Expanded Mode View) - TM");
+setplot("colorbar min", 0); setplot("colorbar max", 0.15);
+exportfigure(out_dir + "/Fig4b_SiN_WG_XY_NormLinearE2_TM.png");
+image(x_xy, y_xy, Ey_xy_TE_norm, "x (um)", "y (um)", "Normalized Re(Ey) Wavefronts - TE");
+setplot("colorbar min", -0.35); setplot("colorbar max", 0.35);
+exportfigure(out_dir + "/Fig3c_SiN_WG_XY_ReEy_TE.png");
+image(x_xy, y_xy, Ex_xy_TE_norm, "x (um)", "y (um)", "Normalized Re(Ex) Wavefronts - TE");
+setplot("colorbar min", -0.35); setplot("colorbar max", 0.35);
+exportfigure(out_dir + "/Fig3d_SiN_WG_XY_ReEx_TE.png");
+image(x_xy, y_xy, Ez_xy_TE_norm, "x (um)", "y (um)", "Normalized Re(Ez) Wavefronts - TE");
+setplot("colorbar min", -0.35); setplot("colorbar max", 0.35);
+exportfigure(out_dir + "/Fig3e_SiN_WG_XY_ReEz_TE.png");
+image(x_xy, y_xy, Ez_xy_TM_norm, "x (um)", "y (um)", "Normalized Re(Ez) Wavefronts - TM");
+setplot("colorbar min", -0.35); setplot("colorbar max", 0.35);
+exportfigure(out_dir + "/Fig4c_SiN_WG_XY_ReEz_TM.png");
+image(x_xy, y_xy, Ex_xy_TM_norm, "x (um)", "y (um)", "Normalized Re(Ex) Wavefronts - TM");
+setplot("colorbar min", -0.35); setplot("colorbar max", 0.35);
+exportfigure(out_dir + "/Fig4d_SiN_WG_XY_ReEx_TM.png");
+image(x_xz, z_xz, log10(E2_xz_TE_norm + 1e-6), "x (um)", "z (um)", "Normalized XZ log10(|E|^2) - TE");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig5_SideView_XZ_NormLogE2_TE.png");
+image(x_xz, z_xz, log10(E2_xz_TM_norm + 1e-6), "x (um)", "z (um)", "Normalized XZ log10(|E|^2) - TM");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig6_SideView_XZ_NormLogE2_TM.png");
+image(y_yz, z_yz, log10(E2_yz_TE_norm + 1e-6), "y (um)", "z (um)", "Normalized YZ Cross-Section (x = Ge Center) log10(|E|^2) - TE");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig7_CrossSection_YZ_NormLogE2_TE.png");
+image(y_yz, z_yz, log10(E2_yz_TM_norm + 1e-6), "y (um)", "z (um)", "Normalized YZ Cross-Section (x = Ge Center) log10(|E|^2) - TM");
+setplot("colorbar min", -3.5); setplot("colorbar max", 0);
+exportfigure(out_dir + "/Fig8_CrossSection_YZ_NormLogE2_TM.png");
+
+# --- 12. Print & Export Summary Text File ---
+
+line1 = "=== FAST PREVIEW SUMMARY (1260 nm - 1565 nm) ===";
+line2 = "Saved all .fsp, .csv, .txt, and figures to: " + out_dir;
+line3 = "TE Max Reflectance: " + num2str(max(R_TE_dB)) + " dB | Ge Abs: " + num2str(min(Abs_TE_pct)) + "% - " + num2str(max(Abs_TE_pct)) + "% | Total Box Loss: " + num2str(min(TotAbs_TE_pct)) + "% - " + num2str(max(TotAbs_TE_pct)) + "%";
+line4 = "TM Max Reflectance: " + num2str(max(R_TM_dB)) + " dB | Ge Abs: " + num2str(min(Abs_TM_pct)) + "% - " + num2str(max(Abs_TM_pct)) + "% | Total Box Loss: " + num2str(min(TotAbs_TM_pct)) + "% - " + num2str(max(TotAbs_TM_pct)) + "%";
+?line1; ?line2; ?line3; ?line4;
+txt_file = out_dir + "/summary_output.txt";
+if (fileexists(txt_file)) { rm(txt_file); }
+write(txt_file, line1);
+write(txt_file, line2);
+write(txt_file, line3);
+write(txt_file, line4);
