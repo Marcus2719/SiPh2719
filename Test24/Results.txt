@@ -1,2 +1,0 @@
-TE Max Reflectance: -33.1212 dB | Ge Abs: 14.7249% - 26.6356% | Total Box Loss: 16.4069% - 28.8031%
-TM Max Reflectance: -31.9966 dB | Ge Abs: 18.9516% - 53.7188% | Total Box Loss: 25.8904% - 56.785%
