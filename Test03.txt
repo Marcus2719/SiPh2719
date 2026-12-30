@@ -49,7 +49,7 @@ Public Sub Analyze_IDVD_MarcusStyle_N()
     excludeInput = ""
     If shotInput = "AVG" Or shotInput = "ALL" Then
         excludeInput = InputBox("Optional: Enter Shot_no(s) to EXCLUDE from " & shotInput & " mode" & vbCrLf & _
-            "(comma-separated, e.g., 2,5 — or leave blank to include all):", _
+            "(comma-separated, e.g., 2,5   or leave blank to include all):", _
             "Exclude Outlier Shots", "")
     End If
     
