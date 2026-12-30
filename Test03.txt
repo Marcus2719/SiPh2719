@@ -1,0 +1,1156 @@
+Option Explicit
+
+' ==============================================================================
+' MOSFET Id-Vd Output Characteristics & Parameter Suite (Marcus - Excel 2024)
+' ==============================================================================
+Public Sub Analyze_IDVD_MarcusStyle_N()
+    Dim fd As FileDialog
+    Dim selectedFiles As FileDialogSelectedItems
+    Dim fileItem As Variant
+    Dim gateWidthUm As Double
+    Dim shotInput As String
+    Dim excludeInput As String
+    Dim userInputStr As String
+    Dim tStart As Double
+    
+    ' 1. Select Multiple Workbooks
+    Set fd = Application.FileDialog(msoFileDialogFilePicker)
+    With fd
+        .Title = "Select Id-Vd Transistor Measurement Workbook(s)"
+        .Filters.Clear
+        .Filters.Add "Measurement Files", "*.xlsx; *.xls; *.xlsm; *.csv"
+        .AllowMultiSelect = True
+        If .Show <> -1 Then Exit Sub
+        Set selectedFiles = .SelectedItems
+    End With
+    
+    ' 2. Input Gate Width W (um)
+    userInputStr = InputBox("Enter Gate Width W (in um):", "Device Geometry", "10")
+    If Trim(userInputStr) = "" Or Not IsNumeric(userInputStr) Then
+        MsgBox "Invalid gate width entered. Operation cancelled.", vbExclamation
+        Exit Sub
+    End If
+    gateWidthUm = CDbl(userInputStr)
+    If gateWidthUm <= 0 Then
+        MsgBox "Gate width must be greater than 0.", vbExclamation
+        Exit Sub
+    End If
+    
+    ' 3. Input Shot_no mode: AVG, ALL, or comma-separated list (e.g., 1,2,3)
+    shotInput = InputBox("Enter Shot_no mode:" & vbCrLf & _
+        "  - Type AVG to average across shots" & vbCrLf & _
+        "  - Type ALL to analyze every shot individually" & vbCrLf & _
+        "  - Or enter specific Shot_no(s) separated by commas (e.g., 1,2,3)", _
+        "Shot Selection", "AVG")
+    If Trim(shotInput) = "" Then Exit Sub
+    shotInput = UCase(Trim(shotInput))
+    
+    ' 4. Optional Exclusion List when AVG or ALL is chosen
+    excludeInput = ""
+    If shotInput = "AVG" Or shotInput = "ALL" Then
+        excludeInput = InputBox("Optional: Enter Shot_no(s) to EXCLUDE from " & shotInput & " mode" & vbCrLf & _
+            "(comma-separated, e.g., 2,5 — or leave blank to include all):", _
+            "Exclude Outlier Shots", "")
+    End If
+    
+    tStart = Timer
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+    
+     On Error GoTo CleanExit
+    For Each fileItem In selectedFiles
+        ProcessSingleIdVdWorkbook CStr(fileItem), gateWidthUm, shotInput, excludeInput
+    Next fileItem
+    
+    MsgBox "Id-Vd batch processing complete (" & Format(Timer - tStart, "0.0") & " s)!" & vbCrLf & _
+        "Wafer Summary, Id-Vd curves, and tables saved in 'IdVd_Output'.", vbInformation
+    
+CleanExit:
+    Application.Calculation = xlCalculationAutomatic
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    If Err.Number <> 0 Then
+        MsgBox "Error " & Err.Number & ": " & Err.Description, vbCritical
+    End If
+End Sub
+
+' ==============================================================================
+' Process Each Selected Workbook Across All Numeric Wafer_IDs
+' ==============================================================================
+Private Sub ProcessSingleIdVdWorkbook(ByVal filePath As String, ByVal gateWidthUm As Double, _
+        ByVal shotInput As String, ByVal excludeInput As String)
+    Dim wb As Workbook
+    Dim wsSrc As Worksheet
+    Dim colWafer As Long, colShot As Long, colVg As Long, colVd As Long, colId As Long
+    Dim lastRow As Long
+    Dim isCsvSource As Boolean
+    
+    isCsvSource = (LCase$(Right$(filePath, 4)) = ".csv")
+    
+    If isCsvSource Then
+        Set wb = Workbooks.Open(fileName:=filePath, Local:=True)
+    Else
+        Set wb = Workbooks.Open(fileName:=filePath)
+    End If
+    Set wsSrc = wb.Worksheets(1)
+    
+    ' Locate Required Columns dynamically in Row 1
+    colWafer = FindHeaderColumn(wsSrc, "Wafer_ID")
+    colShot = FindHeaderColumn(wsSrc, "Shot_no")
+    colVg = FindHeaderColumn(wsSrc, "Vg(V)")
+    colVd = FindHeaderColumn(wsSrc, "Vd(V)")
+    colId = FindHeaderColumn(wsSrc, "Id(A)")
+    
+    If colWafer = 0 Or colShot = 0 Or colVg = 0 Or colVd = 0 Or colId = 0 Then
+        MsgBox "Missing required columns (Wafer_ID, Shot_no, Vg(V), Vd(V), Id(A)) in: " & wb.Name, vbExclamation
+        wb.Close SaveChanges:=False
+        Exit Sub
+    End If
+    
+    lastRow = wsSrc.Cells(wsSrc.Rows.Count, colShot).End(xlUp).Row
+    If lastRow < 2 Then
+        wb.Close SaveChanges:=False
+        Exit Sub
+    End If
+    
+    ' Bulk-read source data into memory once
+    Dim maxCol As Long
+    maxCol = Application.WorksheetFunction.Max(colWafer, colShot, colVg, colVd, colId)
+    Dim dataArr As Variant
+    dataArr = wsSrc.Range(wsSrc.Cells(2, 1), wsSrc.Cells(lastRow, maxCol)).Value
+    
+    Dim dictExclude As Object
+    Set dictExclude = ParseNumberSet(excludeInput)
+    
+    Dim waferList() As Double
+    waferList = GetUniqueNumericWaferIDs(dataArr, colWafer)
+    If Not IsArrayAllocated(waferList) Then
+        MsgBox "No valid numeric Wafer_ID values found in: " & wb.Name, vbExclamation
+        wb.Close SaveChanges:=False
+        Exit Sub
+    End If
+    
+    ' Prepare Export Folder: <SourceDir>\IdVd_Output\
+    Dim srcFolder As String, saveDir As String, baseName As String
+    srcFolder = Left$(filePath, InStrRev(filePath, Application.PathSeparator) - 1)
+    saveDir = srcFolder & Application.PathSeparator & "IdVd_Output"
+    If Dir(saveDir, vbDirectory) = "" Then MkDir saveDir
+    baseName = SanitizeFileNamePart(GetFileBaseName(wb.Name))
+    
+    Dim summaryRows As Collection
+    Set summaryRows = New Collection
+    
+    Dim wIdx As Long, currWaferId As Double
+    For wIdx = LBound(waferList) To UBound(waferList)
+        currWaferId = waferList(wIdx)
+        ProcessSingleIdVdWafer wb, dataArr, colWafer, colShot, colVg, colVd, colId, _
+            currWaferId, gateWidthUm, shotInput, dictExclude, _
+            saveDir, baseName, summaryRows
+    Next wIdx
+    
+    If summaryRows.Count > 0 Then
+        BuildIdVdSummarySheet wb, summaryRows, gateWidthUm, saveDir, baseName
+    End If
+    
+    If isCsvSource Then
+        wb.SaveAs fileName:=saveDir & Application.PathSeparator & baseName & "_IdVd_Analyzed.xlsx", _
+            FileFormat:=xlOpenXMLWorkbook
+        wb.Close SaveChanges:=False
+    Else
+        wb.Save
+        wb.Close SaveChanges:=True
+    End If
+End Sub
+
+' ==============================================================================
+' Process One Numeric Wafer_ID Across Requested Shot(s) or AVG
+' ==============================================================================
+Private Sub ProcessSingleIdVdWafer(ByVal wb As Workbook, ByRef dataArr As Variant, _
+        ByVal colWafer As Long, ByVal colShot As Long, _
+        ByVal colVg As Long, ByVal colVd As Long, ByVal colId As Long, _
+        ByVal targetWaferId As Double, ByVal gateWidthUm As Double, _
+        ByVal shotInput As String, ByVal dictExclude As Object, _
+        ByVal saveDir As String, ByVal baseName As String, _
+        ByRef summaryRows As Collection)
+    
+    Dim waferLabel As String
+    waferLabel = FormatCleanNumber(targetWaferId)
+    
+    Dim domSignedVd As Double
+    domSignedVd = DetectDominantVdForWafer(dataArr, colWafer, colVd, targetWaferId)
+    If domSignedVd = 0# Then
+MsgBox "Could not determine device polarity (all Vd = 0) for Wafer_ID " & waferLabel, vbExclamation
+        Exit Sub
+    End If
+    
+    Dim isPMOS As Boolean, xAxisTitleStr As String
+    If domSignedVd > 0 Then
+        isPMOS = False
+        xAxisTitleStr = "Drain Voltage, Vds (V)"
+    Else
+        isPMOS = True
+        xAxisTitleStr = "Drain Voltage, -Vds (V)"
+    End If
+    
+    Dim availableShots() As Double
+    availableShots = GetUniqueShotsForWafer(dataArr, colWafer, colShot, targetWaferId)
+    If Not IsArrayAllocated(availableShots) Then Exit Sub
+    
+    Dim runTasks As Collection
+    Set runTasks = New Collection
+    
+    Dim sIdx As Long, sVal As Double, tok As Variant, parts As Variant
+    If shotInput = "AVG" Then
+        runTasks.Add "AVG"
+    ElseIf shotInput = "ALL" Then
+        For sIdx = LBound(availableShots) To UBound(availableShots)
+            sVal = availableShots(sIdx)
+            If Not IsShotExcluded(dictExclude, sVal) Then
+                runTasks.Add CStr(sVal)
+            End If
+        Next sIdx
+    Else
+        parts = Split(shotInput, ",")
+        For Each tok In parts
+            If IsNumeric(Trim(CStr(tok))) Then
+                sVal = CDbl(Trim(CStr(tok)))
+                If ShotExistsInArray(availableShots, sVal) Then
+                    runTasks.Add CStr(sVal)
+                Else
+                    MsgBox "Shot_no " & FormatCleanNumber(sVal) & " not found in Wafer_ID " & waferLabel & ". Skipping.", vbExclamation
+                End If
+            End If
+        Next tok
+    End If
+    
+    If runTasks.Count = 0 Then Exit Sub
+    
+    Dim taskItem As Variant, useAverage As Boolean, targetShot As Double
+    For Each taskItem In runTasks
+        If CStr(taskItem) = "AVG" Then
+            useAverage = True
+            targetShot = 0#
+        Else
+            useAverage = False
+            targetShot = CDbl(taskItem)
+        End If
+        
+        ExecuteSingleIdVdRun wb, dataArr, colWafer, colShot, colVg, colVd, colId, _
+            targetWaferId, gateWidthUm, isPMOS, xAxisTitleStr, _
+            useAverage, targetShot, dictExclude, _
+            saveDir, baseName, summaryRows
+    Next taskItem
+End Sub
+
+' ==============================================================================
+' Execute Single Id-Vd Extraction + Linear Plot Export Run (Single-Pass O(N))
+' ==============================================================================
+Private Sub ExecuteSingleIdVdRun(ByVal wb As Workbook, ByRef dataArr As Variant, _
+        ByVal colWafer As Long, ByVal colShot As Long, _
+        ByVal colVg As Long, ByVal colVd As Long, ByVal colId As Long, _
+        ByVal targetWaferId As Double, ByVal gateWidthUm As Double, _
+        ByVal isPMOS As Boolean, ByVal xAxisTitleStr As String, _
+        ByVal useAverage As Boolean, ByVal targetShot As Double, _
+        ByVal dictExclude As Object, ByVal saveDir As String, _
+        ByVal baseName As String, ByRef summaryRows As Collection)
+    ' Single-pass grouping: dictCurves(vgKey) -> Array(dictVdSum, dictVdCnt)
+    Dim dictCurves As Object
+    Set dictCurves = GroupAllIdVdCurvesForRun(dataArr, colWafer, colShot, colVg, colVd, colId, _
+        targetWaferId, useAverage, targetShot, dictExclude, isPMOS)
+    If dictCurves.Count = 0 Then Exit Sub
+    ' Sort Vg keys ascending by |Vgs|
+    Dim vgLevels() As Double
+    vgLevels = GetSortedKeysAsDouble(dictCurves)
+    Dim numCurves As Long
+    numCurves = UBound(vgLevels)
+    ' Create Clean Output Sheet
+    Dim wsOut As Worksheet
+    Dim waferTag As String, shotTag As String, baseTabName As String, outSheetName As String
+    waferTag = FormatCleanNumber(targetWaferId)
+    shotTag = IIf(useAverage, "AVG", FormatCleanNumber(targetShot))
+    baseTabName = "IdVd_W" & waferTag & "" & IIf(isPMOS, "P", "N_") & IIf(useAverage, "AVG", "S" & shotTag)
+    outSheetName = GetUniqueSheetName(wb, baseTabName)
+    Set wsOut = wb.Sheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+    wsOut.Name = outSheetName
+    wsOut.Activate
+    ActiveWindow.DisplayGridlines = False
+    ' Chart dimensions (wider if > 8 curves so outside-right legend fits cleanly)
+    Dim chartW As Double, chartH As Double
+    chartW = IIf(numCurves > 8, 580, 520)
+    chartH = 360
+    Dim chartLeft As Double, chartTop As Double
+    chartLeft = wsOut.Range("B12").Left
+    chartTop = wsOut.Range("B12").Top
+    Dim co As ChartObject, cht As Chart
+    Set co = wsOut.ChartObjects.Add(Left:=chartLeft, Top:=chartTop, Width:=chartW, Height:=chartH)
+    co.Name = "Chart_IdVd"
+    Set cht = co.Chart
+    cht.ChartType = xlXYScatterSmoothNoMarkers
+    Do While cht.SeriesCollection.Count > 0
+        cht.SeriesCollection(1).Delete
+    Loop
+    Dim cIdx As Long, currVgMag As Double, signedVgStr As String
+    Dim vdArr() As Double, idArr() As Double
+    Dim colX As Long, colY As Long, r As Long, nPts As Long
+    Dim globalVdMin As Double, globalVdMax As Double, globalIdMax As Double
+    globalVdMin = 1E+99
+    globalVdMax = -1E+99
+    globalIdMax = 0#
+    Dim topVgMag As Double, topVd() As Double, topId() As Double
+    topVgMag = -1#
+    For cIdx = 1 To numCurves
+        currVgMag = vgLevels(cIdx)
+        BuildSortedSweepFromPair dictCurves(CStr(currVgMag)), vdArr, idArr
+        If IsArrayAllocated(vdArr) Then
+            nPts = UBound(vdArr)
+            colX = 27 + (cIdx - 1) * 2 ' AA, AC, AE...
+            colY = colX + 1 ' AB, AD, AF...
+            signedVgStr = Format(IIf(isPMOS, -currVgMag, currVgMag), "0.###") & " V"
+            wsOut.Cells(1, colX).Value = "Vd (Vg=" & signedVgStr & ")"
+            wsOut.Cells(1, colY).Value = "|Id| (Vg=" & signedVgStr & ")"
+            For r = 1 To nPts
+                wsOut.Cells(r + 1, colX).Value = vdArr(r)
+                wsOut.Cells(r + 1, colY).Value = idArr(r)
+                If vdArr(r) < globalVdMin Then globalVdMin = vdArr(r)
+                If vdArr(r) > globalVdMax Then globalVdMax = vdArr(r)
+                If idArr(r) > globalIdMax Then globalIdMax = idArr(r)
+            Next r
+            Dim s As Series
+            Set s = cht.SeriesCollection.NewSeries
+            s.Name = "Vgs = " & signedVgStr
+            s.XValues = wsOut.Range(wsOut.Cells(2, colX), wsOut.Cells(nPts + 1, colX))
+            s.Values = wsOut.Range(wsOut.Cells(2, colY), wsOut.Cells(nPts + 1, colY))
+            ApplyScientificSeriesStyle s, cIdx, False, True
+            If currVgMag > topVgMag Then
+                topVgMag = currVgMag
+                topVd = vdArr
+                topId = idArr
+            End If
+        End If
+    Next cIdx
+    If cht.SeriesCollection.Count = 0 Or Not IsArrayAllocated(topVd) Then
+        wsOut.Delete
+        Exit Sub
+    End If
+    If globalVdMin > 0# Then globalVdMin = 0#
+        If globalIdMax <= 0# Then globalIdMax = 0.000001
+Dim devLabel As String, chartHeader As String
+            devLabel = IIf(isPMOS, "PMOS", "NMOS")
+            chartHeader = devLabel & " Id-Vd Output Characteristics (Wafer " & waferTag & ", Shot " & shotTag & ")"
+            ConfigureLinearOutputAxes cht, globalVdMin, globalVdMax, 0#, globalIdMax * 1.12, _
+ xAxisTitleStr, "Drain Current, |Ids| (A)", chartHeader
+            ' Position legend cleanly in open bottom-right space (or outside-right if > 8 curves)
+            With cht
+                .HasLegend = True
+                .Legend.Font.Name = "Arial"
+                .Legend.Font.Size = 8.5
+                If numCurves > 8 Then
+                    .Legend.IncludeInLayout = True
+                    .Legend.Position = xlLegendPositionRight
+                Else
+                    .Legend.IncludeInLayout = False
+                    DoEvents
+                    .Legend.Left = .PlotArea.InsideLeft + .PlotArea.InsideWidth - .Legend.Width - 10
+                    .Legend.Top = .PlotArea.InsideTop + .PlotArea.InsideHeight - .Legend.Height - 10
+                End If
+            End With
+            ' Extract Output Parameters at Maximum |Vgs|
+            Dim maxVdMag As Double, idMaxNorm As Double, ronOhmUm As Double
+            Dim gdsMinUsUm As Double, earlyVoltageV As Double
+            maxVdMag = Application.WorksheetFunction.Max(topVd)
+            idMaxNorm = (Application.WorksheetFunction.Max(topId) * 1000000#) / gateWidthUm
+ AnalyzeOutputCurve topVd, topId, gateWidthUm, ronOhmUm, gdsMinUsUm, earlyVoltageV
+            Dim topVgSignedStr As String, maxVdSignedStr As String
+            topVgSignedStr = Format(IIf(isPMOS, -topVgMag, topVgMag), "0.###") & " V"
+            maxVdSignedStr = Format(IIf(isPMOS, -maxVdMag, maxVdMag), "0.###") & " V"
+            ' Build Published Parameter Table at Top (B2:E8)
+            Dim tableBottomRow As Long
+            tableBottomRow = BuildIdVdPublishedTable(wsOut, gateWidthUm, waferTag, IIf(useAverage, "Average", shotTag), isPMOS, _
+                topVgSignedStr, maxVdSignedStr, idMaxNorm, ronOhmUm, gdsMinUsUm, earlyVoltageV)
+            ' Record row in Master Summary Collection
+            summaryRows.Add Array(targetWaferId, IIf(useAverage, "AVG", targetShot), devLabel, _
+                IIf(isPMOS, -topVgMag, topVgMag), IIf(isPMOS, -maxVdMag, maxVdMag), _
+                idMaxNorm, ronOhmUm, gdsMinUsUm, earlyVoltageV)
+            ' File Prefix: ID<Shot_No or AVG>
+            Dim filePrefix As String
+            filePrefix = saveDir & Application.PathSeparator & baseName & "ID" & waferTag & "" & shotTag & ""
+            ' Export High-Resolution Table Image & Linear Id-Vd Chart Image
+            ExportRangeAsHighResImage wsOut, wsOut.Range("B2:E" & tableBottomRow), filePrefix & "Published_Table.png"
+            ExportChartAsImage co, filePrefix & "Output_IdVd.png"
+        End Sub
+        ' ==============================================================================
+        ' Output Curve Physics Extraction (OLS Linear Ron, gds_min, Early Voltage VA)
+        ' ==============================================================================
+        Private Sub AnalyzeOutputCurve(ByRef vd() As Double, ByRef idArr() As Double, ByVal gateW As Double, _
+                ByRef outRonOhmUm As Double, ByRef outGdsMinUsUm As Double, _
+                ByRef outEarlyV As Double)
+            Dim n As Long, i As Long
+            n = UBound(vd)
+            ' 1. Low-Field On-Resistance Ron (Ohm*um) via OLS Linear Fit through (0,0)
+            ' Uses points in linear triode region: 0 < |Vd| <= max(0.15 V, 15% of Vd_max)
+            Dim vdMax As Double, linCutoff As Double
+            vdMax = vd(n)
+            linCutoff = Application.WorksheetFunction.Max(0.151, vdMax * 0.15)
+            Dim sumVdSq As Double, sumVdId As Double, cntLin As Long
+            sumVdSq = 0#
+            sumVdId = 0#
+            cntLin = 0
+            For i = 1 To n
+                If vd(i) > 0.001 And vd(i) <= linCutoff Then
+                    sumVdSq = sumVdSq + (vd(i) * vd(i))
+                    sumVdId = sumVdId + (vd(i) * idArr(i))
+                    cntLin = cntLin + 1
+                End If
+            Next i
+            ' Fallback if step size is larger than linCutoff: use first 2 positive Vd points
+            If cntLin = 0 Then
+                For i = 1 To n
+                    If vd(i) > 0.001 And cntLin < 2 Then
+                        sumVdSq = sumVdSq + (vd(i) * vd(i))
+                        sumVdId = sumVdId + (vd(i) * idArr(i))
+                        cntLin = cntLin + 1
+                    End If
+                Next i
+            End If
+            If sumVdId > 0# And sumVdSq > 0# Then
+                ' Slope G = sum(VdId)/sum(Vd^2) [A/V]; Ron = (1/G) * W [Ohmum]
+                outRonOhmUm = (sumVdSq / sumVdId) * gateW
+            Else
+                outRonOhmUm = 0#
+            End If
+            ' 2. Minimum Output Conductance gds (uS/um) & Early Voltage VA (V) in saturation (Vd >= 60% Vd_max)
+            Dim dVd As Double, gdsCurr As Double, minGds As Double, idAtMinGds As Double
+            minGds = 1E+99
+            idAtMinGds = 0#
+            For i = 2 To n - 1
+                If vd(i) >= (vdMax * 0.6) Then
+                    dVd = vd(i + 1) - vd(i - 1)
+                    If dVd > 0# Then
+gdsCurr = ((idArr(i + 1) - idArr(i - 1)) / dVd) * 1000000# / gateW ' uS/um
+If gdsCurr > 0# And gdsCurr < minGds Then
+minGds = gdsCurr
+                    idAtMinGds = (idArr(i) * 1000000#) / gateW ' uA/um
+End If
+            End If
+        End If
+    Next i
+    If minGds = 1E+99 Or minGds <= 0# Then
+ outGdsMinUsUm = 0#
+    outEarlyV = 0#
+Else
+    outGdsMinUsUm = minGds
+    outEarlyV = idAtMinGds / minGds ' (uA/um) / (uS/um) = V
+End If
+End Sub
+' ==============================================================================
+' Build Published Id-Vd Parameter Table (B2:E8)
+' ==============================================================================
+Private Function BuildIdVdPublishedTable(ByVal ws As Worksheet, ByVal gateW As Double, _
+    ByVal waferLabel As String, ByVal shotLabel As String, ByVal isPMOS As Boolean, _
+    ByVal topVgLabel As String, ByVal maxVdLabel As String, _
+    ByVal idMaxNorm As Double, ByVal ronVal As Double, _
+    ByVal gdsMinVal As Double, ByVal earlyV As Double) As Long
+Dim devType As String
+devType = IIf(isPMOS, "PMOS", "NMOS")
+With ws.Range("B2:E2")
+    .Merge
+    .Value = devType & " Output Data (Wafer_ID = " & waferLabel & ", Shot_no = " & shotLabel & ", W = " & Format(gateW, "0.0") & " " & ChrW(956) & "m)"
+    .Font.Name = "Times New Roman"
+    .Font.Size = 11.5
+    .Font.Bold = True
+    .HorizontalAlignment = xlCenter
+    .VerticalAlignment = xlCenter
+    .RowHeight = 22
+End With
+ws.Range("B3:E3").Value = Array("Parameter", "Symbol", "Value", "Unit")
+With ws.Range("B3:E3")
+    .Font.Name = "Times New Roman"
+    .Font.Size = 11
+    .Font.Bold = True
+    .HorizontalAlignment = xlCenter
+    .Interior.Color = RGB(240, 244, 248)
+    .Borders(xlEdgeTop).LineStyle = xlContinuous
+    .Borders(xlEdgeTop).Weight = xlMedium
+    .Borders(xlEdgeBottom).LineStyle = xlContinuous
+    .Borders(xlEdgeBottom).Weight = xlThin
+    .RowHeight = 20
+End With
+Dim rowsData As Variant
+rowsData = Array( _
+    Array("Gate Width", "W", Format(gateW, "0.0"), ChrW(956) & "m"), _
+    Array("Max Drive Current (Vgs=" & topVgLabel & ", Vds=" & maxVdLabel & ")", "Id,max", Format(idMaxNorm, "0.00"), ChrW(956) & "A/" & ChrW(956) & "m"), _
+    Array("On-Resistance (Vgs=" & topVgLabel & ")", "Ron", Format(ronVal, "0.0"), ChrW(&H3A9) & ChrW(&HB7) & ChrW(956) & "m"), _
+    Array("Min Output Conductance (Vgs=" & topVgLabel & ")", "gds,min", Format(gdsMinVal, "0.00"), ChrW(956) & "S/" & ChrW(956) & "m"), _
+    Array("Early Voltage (Vgs=" & topVgLabel & ")", "VA", Format(earlyV, "0.00"), "V") _
+    )
+Dim idx As Long, currRow As Long
+For idx = 0 To UBound(rowsData)
+    currRow = 4 + idx
+    ws.Cells(currRow, 2).Value = rowsData(idx)(0)
+    ws.Cells(currRow, 3).Value = rowsData(idx)(1)
+    ws.Cells(currRow, 4).Value = rowsData(idx)(2)
+    ws.Cells(currRow, 5).Value = rowsData(idx)(3)
+    With ws.Range(ws.Cells(currRow, 2), ws.Cells(currRow, 5))
+        .Font.Name = "Times New Roman"
+        .Font.Size = 10.5
+        .RowHeight = 18
+        If idx Mod 2 = 1 Then .Interior.Color = RGB(250, 251, 253)
+    End With
+    ws.Cells(currRow, 2).HorizontalAlignment = xlLeft
+    ws.Cells(currRow, 3).HorizontalAlignment = xlCenter
+    ws.Cells(currRow, 4).HorizontalAlignment = xlRight
+    ws.Cells(currRow, 5).HorizontalAlignment = xlCenter
+Next idx
+Dim lastTableRow As Long
+lastTableRow = 4 + UBound(rowsData)
+With ws.Range("B" & lastTableRow & ":E" & lastTableRow).Borders(xlEdgeBottom)
+    .LineStyle = xlContinuous
+    .Weight = xlMedium
+End With
+ws.Columns("B").ColumnWidth = 44
+ws.Columns("C").ColumnWidth = 11
+ws.Columns("D").ColumnWidth = 14
+ws.Columns("E").ColumnWidth = 11
+BuildIdVdPublishedTable = lastTableRow
+End Function
+' ==============================================================================
+' Build Wafer-to-Wafer Id-Vd Summary Sheet at Front of Workbook
+' ==============================================================================
+Private Sub BuildIdVdSummarySheet(ByVal wb As Workbook, ByRef summaryRows As Collection, _
+    ByVal gateW As Double, ByVal saveDir As String, ByVal baseName As String)
+Dim wsSum As Worksheet
+DeleteSheetIfExists wb, "Wafer_Summary"
+Set wsSum = wb.Sheets.Add(Before:=wb.Sheets(1))
+wsSum.Name = "Wafer_Summary"
+wsSum.Activate
+ActiveWindow.DisplayGridlines = False
+Const LAST_COL As Long = 10
+With wsSum.Range(wsSum.Cells(2, 2), wsSum.Cells(2, LAST_COL))
+    .Merge
+    .Value = "Wafer-to-Wafer Id-Vd Output Summary (W = " & Format(gateW, "0.0") & " " & ChrW(956) & "m)"
+    .Font.Name = "Times New Roman"
+    .Font.Size = 13
+    .Font.Bold = True
+    .HorizontalAlignment = xlCenter
+    .VerticalAlignment = xlCenter
+    .RowHeight = 24
+End With
+wsSum.Range(wsSum.Cells(3, 2), wsSum.Cells(3, LAST_COL)).Value = Array( _
+    "Wafer_ID", "Shot_no", "Type", "Vgs,max (V)", "Vds,max (V)", _
+    "Id,max (" & ChrW(956) & "A/" & ChrW(956) & "m)", _
+    "Ron (" & ChrW(&H3A9) & ChrW(&HB7) & ChrW(956) & "m)", _
+    "gds,min (" & ChrW(956) & "S/" & ChrW(956) & "m)", "VA (V)")
+With wsSum.Range(wsSum.Cells(3, 2), wsSum.Cells(3, LAST_COL))
+    .Font.Name = "Times New Roman"
+    .Font.Size = 10.5
+    .Font.Bold = True
+    .HorizontalAlignment = xlCenter
+    .VerticalAlignment = xlCenter
+    .Interior.Color = RGB(235, 241, 246)
+    .Borders(xlEdgeTop).LineStyle = xlContinuous
+    .Borders(xlEdgeTop).Weight = xlMedium
+    .Borders(xlEdgeBottom).LineStyle = xlContinuous
+    .Borders(xlEdgeBottom).Weight = xlThin
+    .RowHeight = 22
+End With
+Dim rIdx As Long, currRow As Long, item As Variant
+For rIdx = 1 To summaryRows.Count
+    currRow = 3 + rIdx
+    item = summaryRows(rIdx)
+    wsSum.Cells(currRow, 2).Value = item(0): wsSum.Cells(currRow, 2).NumberFormat = "0"
+    wsSum.Cells(currRow, 3).Value = item(1)
+    If IsNumeric(item(1)) Then wsSum.Cells(currRow, 3).NumberFormat = "0"
+    wsSum.Cells(currRow, 4).Value = item(2)
+    wsSum.Cells(currRow, 5).Value = item(3): wsSum.Cells(currRow, 5).NumberFormat = "0.00"
+    wsSum.Cells(currRow, 6).Value = item(4): wsSum.Cells(currRow, 6).NumberFormat = "0.00"
+    wsSum.Cells(currRow, 7).Value = item(5): wsSum.Cells(currRow, 7).NumberFormat = "0.00"
+    wsSum.Cells(currRow, 8).Value = item(6): wsSum.Cells(currRow, 8).NumberFormat = "0.0"
+    wsSum.Cells(currRow, 9).Value = item(7): wsSum.Cells(currRow, 9).NumberFormat = "0.00"
+    wsSum.Cells(currRow, 10).Value = item(8): wsSum.Cells(currRow, 10).NumberFormat = "0.00"
+    With wsSum.Range(wsSum.Cells(currRow, 2), wsSum.Cells(currRow, LAST_COL))
+        .Font.Name = "Times New Roman"
+        .Font.Size = 10.5
+        .HorizontalAlignment = xlCenter
+        .RowHeight = 18
+        If rIdx Mod 2 = 0 Then .Interior.Color = RGB(250, 251, 253)
+    End With
+Next rIdx
+Dim lastDataRow As Long
+lastDataRow = 3 + summaryRows.Count
+If summaryRows.Count > 1 Then
+    Dim meanRow As Long, stdRow As Long, c As Long
+    meanRow = lastDataRow + 1
+    stdRow = lastDataRow + 2
+    wsSum.Cells(meanRow, 2).Value = "Mean"
+    wsSum.Cells(stdRow, 2).Value = "Std Dev"
+    For c = 7 To LAST_COL
+        wsSum.Cells(meanRow, c).Formula = "=IFERROR(AVERAGE(" & wsSum.Cells(4, c).Address(False, False) & ":" & wsSum.Cells(lastDataRow, c).Address(False, False) & "), ""-"")"
+        wsSum.Cells(stdRow, c).Formula = "=IFERROR(STDEV.S(" & wsSum.Cells(4, c).Address(False, False) & ":" & wsSum.Cells(lastDataRow, c).Address(False, False) & "), ""-"")"
+        wsSum.Cells(meanRow, c).NumberFormat = wsSum.Cells(4, c).NumberFormat
+        wsSum.Cells(stdRow, c).NumberFormat = wsSum.Cells(4, c).NumberFormat
+    Next c
+    With wsSum.Range(wsSum.Cells(meanRow, 2), wsSum.Cells(meanRow, LAST_COL))
+        .Font.Name = "Times New Roman"
+        .Font.Size = 10.5
+        .Font.Bold = True
+        .HorizontalAlignment = xlCenter
+        .Interior.Color = RGB(242, 245, 249)
+        .Borders(xlEdgeTop).LineStyle = xlContinuous
+        .Borders(xlEdgeTop).Weight = xlThin
+        .RowHeight = 19
+    End With
+    With wsSum.Range(wsSum.Cells(stdRow, 2), wsSum.Cells(stdRow, LAST_COL))
+        .Font.Name = "Times New Roman"
+        .Font.Size = 10.5
+        .Font.Italic = True
+        .HorizontalAlignment = xlCenter
+        .Interior.Color = RGB(242, 245, 249)
+        .Borders(xlEdgeBottom).LineStyle = xlContinuous
+        .Borders(xlEdgeBottom).Weight = xlMedium
+        .RowHeight = 19
+    End With
+    lastDataRow = stdRow
+Else
+    With wsSum.Range(wsSum.Cells(lastDataRow, 2), wsSum.Cells(lastDataRow, LAST_COL)).Borders(xlEdgeBottom)
+        .LineStyle = xlContinuous
+        .Weight = xlMedium
+    End With
+End If
+wsSum.Columns("B:J").AutoFit
+Dim colIdx As Long
+For colIdx = 2 To LAST_COL
+    If wsSum.Columns(colIdx).ColumnWidth < 13 Then wsSum.Columns(colIdx).ColumnWidth = 13
+Next colIdx
+wsSum.Calculate
+ExportRangeAsHighResImage wsSum, wsSum.Range(wsSum.Cells(2, 2), wsSum.Cells(lastDataRow, LAST_COL)), _
+    saveDir & Application.PathSeparator & baseName & "_Wafer_Summary.png"
+End Sub
+' ==============================================================================
+' Linear-Scale Publication Axes Formatter (IEEE / Nature Journal Style)
+' ==============================================================================
+Private Sub ConfigureLinearOutputAxes(ByVal cht As Chart, _
+    ByVal xMin As Double, ByVal xMax As Double, _
+    ByVal yMin As Double, ByVal yMax As Double, _
+    ByVal xTitle As String, ByVal yTitle As String, _
+    ByVal chartTitleText As String)
+Dim axX As Axis, axY As Axis
+Set axX = cht.Axes(xlCategory, xlPrimary)
+Set axY = cht.Axes(xlValue, xlPrimary)
+With axX
+    .ScaleType = xlScaleLinear
+    .MinimumScale = xMin
+    .MaximumScale = xMax
+    .TickLabels.NumberFormat = "0.0"
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .DashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .DashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = xTitle
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+With axY
+    .ScaleType = xlScaleLinear
+    .MinimumScale = yMin
+    .MaximumScale = yMax
+    .TickLabels.NumberFormat = "0.0E+00"
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .DashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .DashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = yTitle
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+On Error Resume Next
+axY.Crosses = xlCustom
+axY.CrossesAt = yMin
+axX.Crosses = xlCustom
+axX.CrossesAt = xMin
+On Error GoTo 0
+With cht.PlotArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+End With
+With cht.ChartArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoFalse
+End With
+With cht
+    .HasTitle = True
+    .ChartTitle.Text = chartTitleText
+    .ChartTitle.Font.Name = "Arial"
+    .ChartTitle.Font.Size = 11.5
+    .ChartTitle.Font.Bold = True
+    .ChartTitle.Font.Color = RGB(0, 0, 0)
+End With
+End Sub
+' ==============================================================================
+' 20-Style Extensible Scientific Palette (Colorblind-Safe IEEE/Nature Standard)
+' ==============================================================================
+Public Sub ApplyScientificSeriesStyle(ByVal s As Series, ByVal idx As Long, _
+    Optional ByVal hollowMarkers As Boolean = False, _
+    Optional ByVal smoothLine As Boolean = True)
+Dim paletteColor As Long
+Dim markerShape As XlMarkerStyle
+Dim dashPattern As MsoLineDashStyle
+Dim styleIdx As Long
+styleIdx = ((idx - 1) Mod 20) + 1
+Select Case styleIdx
+    Case 1: paletteColor = RGB(0, 114, 178): markerShape = xlMarkerStyleCircle: dashPattern = msoLineSolid
+    Case 2: paletteColor = RGB(213, 94, 0): markerShape = xlMarkerStyleSquare: dashPattern = msoLineSolid
+    Case 3: paletteColor = RGB(0, 158, 115): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineSolid
+    Case 4: paletteColor = RGB(204, 121, 167): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineSolid
+    Case 5: paletteColor = RGB(230, 159, 0): markerShape = xlMarkerStyleCircle: dashPattern = msoLineSolid
+    Case 6: paletteColor = RGB(86, 180, 233): markerShape = xlMarkerStyleSquare: dashPattern = msoLineSolid
+    Case 7: paletteColor = RGB(51, 34, 136): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineSolid
+    Case 8: paletteColor = RGB(136, 34, 85): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineSolid
+    Case 9: paletteColor = RGB(17, 119, 51): markerShape = xlMarkerStylePlus: dashPattern = msoLineSolid
+    Case 10: paletteColor = RGB(40, 40, 40): markerShape = xlMarkerStyleX: dashPattern = msoLineSolid
+    Case 11: paletteColor = RGB(0, 114, 178): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineDash
+    Case 12: paletteColor = RGB(213, 94, 0): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineDash
+    Case 13: paletteColor = RGB(0, 158, 115): markerShape = xlMarkerStyleCircle: dashPattern = msoLineDash
+    Case 14: paletteColor = RGB(204, 121, 167): markerShape = xlMarkerStyleSquare: dashPattern = msoLineDash
+    Case 15: paletteColor = RGB(230, 159, 0): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineDashDot
+    Case 16: paletteColor = RGB(86, 180, 233): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineDashDot
+    Case 17: paletteColor = RGB(51, 34, 136): markerShape = xlMarkerStyleSquare: dashPattern = msoLineLongDash
+    Case 18: paletteColor = RGB(136, 34, 85): markerShape = xlMarkerStyleCircle: dashPattern = msoLineLongDash
+    Case 19: paletteColor = RGB(17, 119, 51): markerShape = xlMarkerStyleStar: dashPattern = msoLineSysDot
+    Case 20: paletteColor = RGB(102, 102, 102): markerShape = xlMarkerStylePlus: dashPattern = msoLineLongDashDot
+End Select
+s.Smooth = smoothLine
+With s.Format.Line
+    .Visible = msoTrue
+    .ForeColor.RGB = paletteColor
+    .DashStyle = dashPattern
+    .Weight = 2#
+End With
+s.MarkerStyle = markerShape
+s.MarkerSize = 5
+s.MarkerForegroundColor = paletteColor
+If markerShape = xlMarkerStylePlus Or markerShape = xlMarkerStyleX Or markerShape = xlMarkerStyleStar Then
+    s.MarkerBackgroundColor = xlColorIndexNone
+ElseIf hollowMarkers Then
+    s.MarkerBackgroundColor = RGB(255, 255, 255)
+Else
+    s.MarkerBackgroundColor = paletteColor
+End If
+End Sub
+' ==============================================================================
+' Single-Pass O(N) Curve Grouping & Discovery Helpers
+' ==============================================================================
+Private Function DetectDominantVdForWafer(ByRef dataArr As Variant, ByVal colWafer As Long, _
+    ByVal colVd As Long, ByVal targetWaferId As Double) As Double
+Dim r As Long, currVal As Double, maxAbs As Double, bestSigned As Double
+maxAbs = 0#
+bestSigned = 0#
+For r = 1 To UBound(dataArr, 1)
+    If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+        If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+            If IsNumeric(dataArr(r, colVd)) And Not IsEmpty(dataArr(r, colVd)) Then
+                currVal = CDbl(dataArr(r, colVd))
+                If Abs(currVal) > maxAbs Then
+                    maxAbs = Abs(currVal)
+                    bestSigned = currVal
+                End If
+            End If
+        End If
+    End If
+Next r
+DetectDominantVdForWafer = bestSigned
+End Function
+Private Function GroupAllIdVdCurvesForRun(ByRef dataArr As Variant, _
+    ByVal colWafer As Long, ByVal colShot As Long, _
+    ByVal colVg As Long, ByVal colVd As Long, ByVal colId As Long, _
+    ByVal targetWaferId As Double, ByVal useAvg As Boolean, _
+    ByVal targetShot As Double, ByVal dictExclude As Object, _
+    ByVal isPMOS As Boolean) As Object
+Dim dictCurves As Object
+Set dictCurves = CreateObject("Scripting.Dictionary")
+Dim r As Long, sVal As Double, vgVal As Double, vdVal As Double, idVal As Double
+Dim vgKey As String, vdKey As String, includeRow As Boolean
+Dim pairArr As Variant, dictSum As Object, dictCnt As Object
+For r = 1 To UBound(dataArr, 1)
+    If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+        If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+            If IsNumeric(dataArr(r, colShot)) And IsNumeric(dataArr(r, colVg)) And _
+                    IsNumeric(dataArr(r, colVd)) And IsNumeric(dataArr(r, colId)) Then
+                sVal = CDbl(dataArr(r, colShot))
+                If useAvg Then
+                    includeRow = Not IsShotExcluded(dictExclude, sVal)
+                Else
+                    includeRow = (Abs(sVal - targetShot) < 0.001)
+                End If
+                If includeRow Then
+                    vgVal = CDbl(dataArr(r, colVg))
+                    vdVal = CDbl(dataArr(r, colVd))
+                    If isPMOS Then
+                        vgVal = vgVal * (-1#)
+                        vdVal = vdVal * (-1#)
+End If
+                    vgVal = Round(vgVal, 4)
+                    vdVal = Round(vdVal, 6)
+                    idVal = Abs(CDbl(dataArr(r, colId)))
+                    vgKey = CStr(vgVal)
+                    vdKey = CStr(vdVal)
+                    If Not dictCurves.exists(vgKey) Then
+                        Set dictSum = CreateObject("Scripting.Dictionary")
+                        Set dictCnt = CreateObject("Scripting.Dictionary")
+                        dictCurves.Add vgKey, Array(dictSum, dictCnt)
+                    End If
+                    pairArr = dictCurves(vgKey)
+                    Set dictSum = pairArr(0)
+                    Set dictCnt = pairArr(1)
+                    If Not dictSum.exists(vdKey) Then
+                        dictSum.Add vdKey, idVal
+                        dictCnt.Add vdKey, 1&
+                    Else
+                        dictSum(vdKey) = dictSum(vdKey) + idVal
+                        dictCnt(vdKey) = dictCnt(vdKey) + 1&
+                    End If
+                End If
+            End If
+        End If
+    End If
+Next r
+' Remove incomplete curves with fewer than 3 Vd points
+Dim k As Variant
+For Each k In dictCurves.keys
+    pairArr = dictCurves(k)
+    If pairArr(0).Count < 3 Then dictCurves.Remove k
+Next k
+Set GroupAllIdVdCurvesForRun = dictCurves
+End Function
+Private Function GetSortedKeysAsDouble(ByVal dictObj As Object) As Double()
+Dim res() As Double
+If dictObj.Count = 0 Then
+    GetSortedKeysAsDouble = res
+    Exit Function
+End If
+ReDim res(1 To dictObj.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictObj.keys
+    res(idx) = CDbl(k)
+    idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+    For j = i + 1 To UBound(res)
+        If res(i) > res(j) Then
+            tmp = res(i): res(i) = res(j): res(j) = tmp
+        End If
+    Next j
+Next i
+GetSortedKeysAsDouble = res
+End Function
+Private Sub BuildSortedSweepFromPair(ByVal pairArr As Variant, ByRef outVd() As Double, ByRef outId() As Double)
+Erase outVd
+Erase outId
+Dim dictSum As Object, dictCnt As Object
+Set dictSum = pairArr(0)
+Set dictCnt = pairArr(1)
+Dim n As Long, k As Variant, idx As Long
+n = dictSum.Count
+If n < 3 Then Exit Sub
+ReDim outVd(1 To n)
+ReDim outId(1 To n)
+idx = 1
+For Each k In dictSum.keys
+    outVd(idx) = CDbl(k)
+    outId(idx) = dictSum(k) / dictCnt(k)
+    idx = idx + 1
+Next k
+SortDualArrays outVd, outId
+End Sub
+' ==============================================================================
+' Image Export & General Utilities
+' ==============================================================================
+Private Sub ExportChartAsImage(ByVal co As ChartObject, ByVal outFile As String)
+If Dir(outFile) <> "" Then
+    On Error Resume Next
+    SetAttr outFile, vbNormal
+    Kill outFile
+    On Error GoTo 0
+End If
+Application.ScreenUpdating = True
+co.Activate
+co.Chart.Refresh
+DoEvents
+co.Chart.Export fileName:=outFile, FilterName:="PNG"
+Application.ScreenUpdating = False
+End Sub
+Private Sub ExportRangeAsHighResImage(ByVal ws As Worksheet, ByVal targetRng As Range, ByVal outFile As String)
+Dim tmpCo As ChartObject
+Dim scaleFactor As Double
+scaleFactor = 3#
+If Dir(outFile) <> "" Then
+    On Error Resume Next
+    SetAttr outFile, vbNormal
+    Kill outFile
+    On Error GoTo 0
+End If
+Application.ScreenUpdating = True
+ws.Activate
+targetRng.CopyPicture Appearance:=xlScreen, Format:=xlPicture
+DoEvents
+Set tmpCo = ws.ChartObjects.Add( _
+    Left:=targetRng.Left + 650, _
+    Top:=targetRng.Top, _
+    Width:=(targetRng.Width + 4) * scaleFactor, _
+    Height:=(targetRng.Height + 4) * scaleFactor)
+With tmpCo
+    .Chart.ChartArea.Format.Line.Visible = msoFalse
+    .Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Activate
+    .Chart.Paste
+    DoEvents
+    If .Chart.Shapes.Count > 0 Then
+        With .Chart.Shapes(1)
+            .LockAspectRatio = msoTrue
+            .Left = 6
+            .Top = 6
+            .Width = tmpCo.Width - 12
+        End With
+    End If
+    DoEvents
+    .Chart.Export fileName:=outFile, FilterName:="PNG"
+    .Delete
+End With
+Application.ScreenUpdating = False
+End Sub
+Private Function ParseNumberSet(ByVal rawList As String) As Object
+Dim dict As Object
+Set dict = CreateObject("Scripting.Dictionary")
+If Trim(rawList) = "" Then
+    Set ParseNumberSet = dict
+    Exit Function
+End If
+Dim parts As Variant, tok As Variant, numVal As Double, keyStr As String
+parts = Split(rawList, ",")
+For Each tok In parts
+    If IsNumeric(Trim(CStr(tok))) Then
+        numVal = CDbl(Trim(CStr(tok)))
+        keyStr = CStr(Round(numVal, 4))
+        If Not dict.exists(keyStr) Then dict.Add keyStr, numVal
+    End If
+Next tok
+Set ParseNumberSet = dict
+End Function
+Private Function IsShotExcluded(ByVal dictExclude As Object, ByVal shotVal As Double) As Boolean
+If dictExclude Is Nothing Then
+    IsShotExcluded = False
+Else
+    IsShotExcluded = dictExclude.exists(CStr(Round(shotVal, 4)))
+End If
+End Function
+Private Function GetUniqueNumericWaferIDs(ByRef dataArr As Variant, ByVal colWafer As Long) As Double()
+Dim dictW As Object
+Set dictW = CreateObject("Scripting.Dictionary")
+Dim r As Long, wVal As Double, keyStr As String
+For r = 1 To UBound(dataArr, 1)
+    If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+        wVal = CDbl(dataArr(r, colWafer))
+        keyStr = CStr(Round(wVal, 4))
+        If Not dictW.exists(keyStr) Then dictW.Add keyStr, wVal
+    End If
+Next r
+Dim res() As Double
+If dictW.Count = 0 Then
+    GetUniqueNumericWaferIDs = res
+    Exit Function
+End If
+ReDim res(1 To dictW.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictW.keys
+    res(idx) = dictW(k)
+    idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+    For j = i + 1 To UBound(res)
+        If res(i) > res(j) Then
+            tmp = res(i): res(i) = res(j): res(j) = tmp
+        End If
+    Next j
+Next i
+GetUniqueNumericWaferIDs = res
+End Function
+Private Function GetUniqueShotsForWafer(ByRef dataArr As Variant, ByVal colWafer As Long, _
+    ByVal colShot As Long, ByVal targetWaferId As Double) As Double()
+Dim dictS As Object
+Set dictS = CreateObject("Scripting.Dictionary")
+Dim r As Long, sVal As Double, keyStr As String
+For r = 1 To UBound(dataArr, 1)
+    If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+        If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+            If IsNumeric(dataArr(r, colShot)) And Not IsEmpty(dataArr(r, colShot)) Then
+                sVal = CDbl(dataArr(r, colShot))
+                keyStr = CStr(Round(sVal, 4))
+                If Not dictS.exists(keyStr) Then dictS.Add keyStr, sVal
+            End If
+        End If
+    End If
+Next r
+Dim res() As Double
+If dictS.Count = 0 Then
+    GetUniqueShotsForWafer = res
+    Exit Function
+End If
+ReDim res(1 To dictS.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictS.keys
+    res(idx) = dictS(k)
+    idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+    For j = i + 1 To UBound(res)
+        If res(i) > res(j) Then
+            tmp = res(i): res(i) = res(j): res(j) = tmp
+        End If
+    Next j
+Next i
+GetUniqueShotsForWafer = res
+End Function
+Private Function ShotExistsInArray(ByRef arr() As Double, ByVal targetVal As Double) As Boolean
+Dim i As Long
+For i = LBound(arr) To UBound(arr)
+    If Abs(arr(i) - targetVal) < 0.001 Then
+        ShotExistsInArray = True
+        Exit Function
+    End If
+Next i
+ShotExistsInArray = False
+End Function
+Private Function FormatCleanNumber(ByVal numVal As Double) As String
+If Abs(numVal - Round(numVal, 0)) < 0.0001 Then
+    FormatCleanNumber = CStr(CLng(Round(numVal, 0)))
+Else
+    FormatCleanNumber = CStr(Round(numVal, 4))
+End If
+End Function
+Private Function FindHeaderColumn(ByVal ws As Worksheet, ByVal headerName As String) As Long
+Dim lastCol As Long, c As Long
+lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+For c = 1 To lastCol
+    If StrComp(Trim(CStr(ws.Cells(1, c).Value)), headerName, vbTextCompare) = 0 Then
+        FindHeaderColumn = c
+        Exit Function
+    End If
+Next c
+FindHeaderColumn = 0
+End Function
+Private Function SanitizeFileNamePart(ByVal rawText As String) As String
+Dim badChars As Variant, ch As Variant, res As String
+res = Trim(rawText)
+badChars = Array(Chr$(92), "/", ":", "*", "?", """", "<", ">", "|", " ", "[", "]")
+For Each ch In badChars
+    res = Replace(res, CStr(ch), "_")
+Next ch
+SanitizeFileNamePart = res
+End Function
+Private Function GetUniqueSheetName(ByVal wb As Workbook, ByVal baseName As String) As String
+Dim cleanBase As String, candidate As String, suffixNum As Long
+cleanBase = Left$(SanitizeFileNamePart(baseName), 31)
+DeleteSheetIfExists wb, cleanBase
+candidate = cleanBase
+suffixNum = 1
+Do While SheetExists(wb, candidate)
+    suffixNum = suffixNum + 1
+    candidate = Left$(cleanBase, 31 - Len("" & CStr(suffixNum))) & "" & CStr(suffixNum)
+Loop
+GetUniqueSheetName = candidate
+End Function
+Private Function SheetExists(ByVal wb As Workbook, ByVal sName As String) As Boolean
+Dim sh As Object
+For Each sh In wb.Sheets
+    If StrComp(sh.Name, sName, vbTextCompare) = 0 Then
+        SheetExists = True
+        Exit Function
+    End If
+Next sh
+SheetExists = False
+End Function
+Private Sub DeleteSheetIfExists(ByVal wb As Workbook, ByVal sName As String)
+Dim sh As Object
+For Each sh In wb.Sheets
+    If StrComp(sh.Name, sName, vbTextCompare) = 0 Then
+        sh.Delete
+        Exit Sub
+    End If
+Next sh
+End Sub
+Private Sub SortDualArrays(ByRef xArr() As Double, ByRef yArr() As Double)
+Dim i As Long, j As Long, tmpX As Double, tmpY As Double
+For i = LBound(xArr) To UBound(xArr) - 1
+    For j = i + 1 To UBound(xArr)
+        If xArr(i) > xArr(j) Then
+            tmpX = xArr(i): xArr(i) = xArr(j): xArr(j) = tmpX
+            tmpY = yArr(i): yArr(i) = yArr(j): yArr(j) = tmpY
+        End If
+    Next j
+Next i
+End Sub
+Private Function IsArrayAllocated(ByRef arr As Variant) As Boolean
+On Error Resume Next
+IsArrayAllocated = IsArray(arr) And (Not IsError(LBound(arr))) And (LBound(arr) <= UBound(arr))
+On Error GoTo 0
+End Function
+Private Function GetFileBaseName(ByVal fileName As String) As String
+Dim dotPos As Long
+dotPos = InStrRev(fileName, ".")
+If dotPos > 1 Then GetFileBaseName = Left(fileName, dotPos - 1) Else GetFileBaseName = fileName
+End Function
+
