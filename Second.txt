@@ -1,0 +1,1346 @@
+' ==============================================================================
+' SECTION C: SHARED PUBLICATION CHART BUILDERS & STYLE FORMATTERS
+' ==============================================================================
+Private Function CreateDualAxisTransferChart(ByVal ws As Worksheet, ByVal chtName As String, _
+    ByVal cLeft As Double, ByVal cTop As Double, ByVal cWidth As Double, ByVal cHeight As Double, _
+    ByVal rngVg As Range, ByVal rngId As Range, ByVal rngGm As Range, _
+    ByRef vg() As Double, ByRef idArr() As Double, ByRef gmArr() As Double, _
+    ByVal gmMax As Double, ByVal vgAtGmMax As Double, _
+    ByVal rngTanX As Range, ByVal rngTanY As Range, ByRef tanX() As Double, _
+    ByVal xTitleText As String, ByVal subTitleText As String) As ChartObject
+
+Dim co As ChartObject
+Dim cht As Chart
+Dim sId As Series, sGm As Series, sGmLine As Series, sTanLine As Series
+Dim xMin As Double, xMax As Double
+Dim yIdMax As Double, yGmMax As Double
+
+xMin = Application.WorksheetFunction.Min(Application.WorksheetFunction.Min(vg), Application.WorksheetFunction.Min(tanX))
+xMax = Application.WorksheetFunction.Max(vg)
+yIdMax = Application.WorksheetFunction.Max(idArr) * 1.12
+yGmMax = Application.WorksheetFunction.Max(gmArr) * 1.15
+If yIdMax <= 0 Then yIdMax = 0.000001
+If yGmMax <= 0 Then yGmMax = 1
+
+Set co = ws.ChartObjects.Add(Left:=cLeft, Top:=cTop, Width:=cWidth, Height:=cHeight)
+co.Name = chtName
+Set cht = co.Chart
+cht.ChartType = xlXYScatterSmoothNoMarkers
+
+Do While cht.SeriesCollection.Count > 0
+    cht.SeriesCollection(1).Delete
+Loop
+
+Set sId = cht.SeriesCollection.NewSeries
+sId.Name = "Id (A)"
+sId.XValues = rngVg
+sId.Values = rngId
+sId.AxisGroup = xlPrimary
+sId.MarkerStyle = xlMarkerStyleNone
+sId.Smooth = True
+sId.Format.Line.Visible = msoTrue
+sId.Format.Line.ForeColor.RGB = RGB(0, 114, 178)
+sId.Format.Line.Weight = 2.25
+
+Set sGm = cht.SeriesCollection.NewSeries
+sGm.Name = "gm (" & ChrW(956) & "S/" & ChrW(956) & "m)"
+sGm.XValues = rngVg
+sGm.Values = rngGm
+sGm.AxisGroup = xlSecondary
+sGm.MarkerStyle = xlMarkerStyleNone
+sGm.Smooth = True
+sGm.Format.Line.Visible = msoTrue
+sGm.Format.Line.ForeColor.RGB = RGB(213, 94, 0)
+sGm.Format.Line.Weight = 2.25
+
+Dim gmLineX(1 To 2) As Double, gmLineY(1 To 2) As Double
+gmLineX(1) = vgAtGmMax: gmLineX(2) = vgAtGmMax
+gmLineY(1) = 0: gmLineY(2) = gmMax
+
+Set sGmLine = cht.SeriesCollection.NewSeries
+sGmLine.Name = "gm,max Pos"
+sGmLine.XValues = gmLineX
+sGmLine.Values = gmLineY
+sGmLine.AxisGroup = xlSecondary
+sGmLine.MarkerStyle = xlMarkerStyleNone
+sGmLine.Smooth = False
+sGmLine.Format.Line.Visible = msoTrue
+sGmLine.Format.Line.ForeColor.RGB = RGB(213, 94, 0)
+sGmLine.Format.Line.dashStyle = msoLineSysDash
+sGmLine.Format.Line.Weight = 1.5
+
+Set sTanLine = cht.SeriesCollection.NewSeries
+sTanLine.Name = "Id Tangent"
+sTanLine.XValues = rngTanX
+sTanLine.Values = rngTanY
+sTanLine.AxisGroup = xlPrimary
+sTanLine.MarkerStyle = xlMarkerStyleNone
+sTanLine.Smooth = False
+sTanLine.Format.Line.Visible = msoTrue
+sTanLine.Format.Line.ForeColor.RGB = RGB(0, 158, 115)
+sTanLine.Format.Line.dashStyle = msoLineSysDot
+sTanLine.Format.Line.Weight = 1.75
+
+ConfigurePublicationAxes cht, xMin, xMax, 0, yIdMax, True, 0, yGmMax, _
+    xTitleText, "Drain Current, |Ids| (A)", "Transconductance, gm (" & ChrW(956) & "S/" & ChrW(956) & "m)", _
+    "0.0", "0.0E+00", "0.0"
+
+With cht
+    .HasTitle = True
+    .chartTitle.Text = subTitleText
+    .chartTitle.Font.Name = "Arial"
+    .chartTitle.Font.Size = 11
+    .chartTitle.Font.Bold = True
+    .HasLegend = True
+    .legend.IncludeInLayout = False
+    .legend.Font.Name = "Arial"
+    .legend.Font.Size = 9
+    DoEvents
+    .legend.Left = .PlotArea.InsideLeft + 12
+    .legend.Top = .PlotArea.InsideTop + 10
+End With
+
+Set CreateDualAxisTransferChart = co
+End Function
+
+Private Function CreateSqrtIdChart(ByVal ws As Worksheet, ByVal chtName As String, _
+    ByVal cLeft As Double, ByVal cTop As Double, ByVal cWidth As Double, ByVal cHeight As Double, _
+    ByVal rngVg As Range, ByVal rngSqrtId As Range, _
+    ByRef vg() As Double, ByRef sqrtId() As Double, ByVal vtsSigned As Double, _
+    ByVal rngTanX As Range, ByVal rngTanY As Range, ByRef tanX() As Double, _
+    ByVal xTitleText As String, ByVal isPMOS As Boolean) As ChartObject
+
+Dim co As ChartObject
+Dim cht As Chart
+Dim sSqrt As Series, sExtrapol As Series
+Dim xMin As Double, xMax As Double, yMax As Double
+Dim vgsLabel As String
+
+xMin = Application.WorksheetFunction.Min(Application.WorksheetFunction.Min(vg), Application.WorksheetFunction.Min(tanX))
+xMax = Application.WorksheetFunction.Max(vg)
+yMax = Application.WorksheetFunction.Max(sqrtId) * 1.12
+If yMax <= 0 Then yMax = 0.001
+
+vgsLabel = IIf(isPMOS, "-Vgs", "Vgs")
+
+Set co = ws.ChartObjects.Add(Left:=cLeft, Top:=cTop, Width:=cWidth, Height:=cHeight)
+co.Name = chtName
+Set cht = co.Chart
+cht.ChartType = xlXYScatterSmoothNoMarkers
+
+Do While cht.SeriesCollection.Count > 0
+    cht.SeriesCollection(1).Delete
+Loop
+
+Set sSqrt = cht.SeriesCollection.NewSeries
+sSqrt.Name = "Sqrt(|Id|)"
+sSqrt.XValues = rngVg
+sSqrt.Values = rngSqrtId
+sSqrt.AxisGroup = xlPrimary
+sSqrt.MarkerStyle = xlMarkerStyleNone
+sSqrt.Smooth = True
+sSqrt.Format.Line.Visible = msoTrue
+sSqrt.Format.Line.ForeColor.RGB = RGB(204, 121, 167)
+sSqrt.Format.Line.Weight = 2.25
+
+Set sExtrapol = cht.SeriesCollection.NewSeries
+sExtrapol.Name = "Linear Extrapolation (Vts)"
+sExtrapol.XValues = rngTanX
+sExtrapol.Values = rngTanY
+sExtrapol.AxisGroup = xlPrimary
+sExtrapol.MarkerStyle = xlMarkerStyleNone
+sExtrapol.Smooth = False
+sExtrapol.Format.Line.Visible = msoTrue
+sExtrapol.Format.Line.ForeColor.RGB = RGB(230, 159, 0)
+sExtrapol.Format.Line.dashStyle = msoLineSysDash
+sExtrapol.Format.Line.Weight = 1.75
+
+ConfigurePublicationAxes cht, xMin, xMax, 0, yMax, False, 0, 1, _
+    xTitleText, "|Ids|" & ChrW(&H2070) & ChrW(&HB7) & ChrW(&H2075) & " (A" & ChrW(&H2070) & ChrW(&HB7) & ChrW(&H2075) & ")", "", _
+    "0.0", "0.0E+00", ""
+
+With cht
+    .HasTitle = True
+    .chartTitle.Text = "Saturation |Ids|" & ChrW(&H2070) & ChrW(&HB7) & ChrW(&H2075) & " vs. " & vgsLabel & " (Vts = " & Format(vtsSigned, "0.000") & " V)"
+    .chartTitle.Font.Name = "Arial"
+    .chartTitle.Font.Size = 11
+    .chartTitle.Font.Bold = True
+    .HasLegend = True
+    .legend.IncludeInLayout = False
+    .legend.Font.Name = "Arial"
+    .legend.Font.Size = 9
+    DoEvents
+    .legend.Left = .PlotArea.InsideLeft + 12
+    .legend.Top = .PlotArea.InsideTop + 10
+End With
+
+Set CreateSqrtIdChart = co
+End Function
+
+Private Function CreateSemiLogTransferChart(ByVal ws As Worksheet, ByVal chtName As String, _
+    ByVal cLeft As Double, ByVal cTop As Double, ByVal cWidth As Double, ByVal cHeight As Double, _
+    ByVal rngVg1 As Range, ByVal rngLogId1 As Range, ByRef vg1() As Double, ByRef id1() As Double, _
+    ByVal rngVg2 As Range, ByVal rngLogId2 As Range, ByRef vg2() As Double, ByRef id2() As Double, _
+    ByVal xTitleText As String, ByVal vd1Label As String, ByVal vd2Label As String) As ChartObject
+
+Dim co As ChartObject
+Dim cht As Chart
+Dim s1 As Series, s2 As Series
+Dim xMin As Double, xMax As Double
+Dim minVal1 As Double, minVal2 As Double, yLogMin As Double, yLogMax As Double
+
+xMin = Application.WorksheetFunction.Min(Application.WorksheetFunction.Min(vg1), Application.WorksheetFunction.Min(vg2))
+xMax = Application.WorksheetFunction.Max(Application.WorksheetFunction.Max(vg1), Application.WorksheetFunction.Max(vg2))
+
+minVal1 = GetMinPositive(id1)
+minVal2 = GetMinPositive(id2)
+yLogMin = 10 ^ Int(Log(Application.WorksheetFunction.Min(minVal1, minVal2)) / Log(10))
+yLogMax = 10 ^ (Int(Log(Application.WorksheetFunction.Max(Application.WorksheetFunction.Max(id1), Application.WorksheetFunction.Max(id2))) / Log(10)) + 1.5)
+
+Dim logArr1() As Double, logArr2() As Double, i As Long
+logArr1 = SanitizeForLog(id1, yLogMin)
+logArr2 = SanitizeForLog(id2, yLogMin)
+For i = 1 To UBound(logArr1)
+    rngLogId1.Cells(i, 1).Value = logArr1(i)
+Next i
+For i = 1 To UBound(logArr2)
+    rngLogId2.Cells(i, 1).Value = logArr2(i)
+Next i
+
+Set co = ws.ChartObjects.Add(Left:=cLeft, Top:=cTop, Width:=cWidth, Height:=cHeight)
+co.Name = chtName
+Set cht = co.Chart
+cht.ChartType = xlXYScatterLines
+
+Do While cht.SeriesCollection.Count > 0
+    cht.SeriesCollection(1).Delete
+Loop
+
+Set s1 = cht.SeriesCollection.NewSeries
+s1.Name = "Vd = " & vd1Label
+s1.XValues = rngVg1
+s1.Values = rngLogId1
+ApplyScientificSeriesStyle s1, 1, True, False
+
+Set s2 = cht.SeriesCollection.NewSeries
+s2.Name = "Vd = " & vd2Label
+s2.XValues = rngVg2
+s2.Values = rngLogId2
+ApplyScientificSeriesStyle s2, 2, True, False
+
+ConfigurePublicationAxes cht, xMin, xMax, yLogMin, yLogMax, False, 0, 1, _
+    xTitleText, "Drain Current, |Ids| (A)", "", _
+    "0.0", "0.0E+00", "", True
+
+With cht
+    .HasTitle = True
+    .chartTitle.Text = "Id-Vg Characteristics (Semi-Log)"
+    .chartTitle.Font.Name = "Arial"
+    .chartTitle.Font.Size = 11
+    .chartTitle.Font.Bold = True
+    .HasLegend = True
+    .legend.IncludeInLayout = False
+    .legend.Font.Name = "Arial"
+    .legend.Font.Size = 9
+    DoEvents
+    .legend.Left = .PlotArea.InsideLeft + 12
+    .legend.Top = .PlotArea.InsideTop + 10
+End With
+
+Set CreateSemiLogTransferChart = co
+End Function
+
+Private Function CreateSemiLogTransferChart2(ByVal ws As Worksheet, ByVal chtName As String, _
+    ByVal cLeft As Double, ByVal cTop As Double, ByVal cWidth As Double, ByVal cHeight As Double, _
+    ByVal rngVg1 As Range, ByVal rngLogId1 As Range, ByRef vg1() As Double, ByRef id1() As Double, _
+    ByVal rngVg2 As Range, ByVal rngLogId2 As Range, ByRef vg2() As Double, ByRef id2() As Double, _
+    ByVal xTitleText As String, ByVal vd1Label As String, ByVal vd2Label As String, _
+    ByVal icon As Double) As ChartObject
+
+    Dim co As ChartObject
+    Dim cht As Chart
+    Dim s1 As Series, s2 As Series, sIcon As Series
+    Dim xMin As Double, xMax As Double
+    Dim minVal1 As Double, minVal2 As Double, yLogMin As Double, yLogMax As Double
+
+    xMin = Application.WorksheetFunction.Min(Application.WorksheetFunction.Min(vg1), Application.WorksheetFunction.Min(vg2))
+    xMax = Application.WorksheetFunction.Max(Application.WorksheetFunction.Max(vg1), Application.WorksheetFunction.Max(vg2))
+
+    minVal1 = GetMinPositive(id1)
+    minVal2 = GetMinPositive(id2)
+    yLogMin = 10 ^ Int(Log(Application.WorksheetFunction.Min(minVal1, minVal2)) / Log(10))
+    yLogMax = 10 ^ (Int(Log(Application.WorksheetFunction.Max(Application.WorksheetFunction.Max(id1), Application.WorksheetFunction.Max(id2))) / Log(10)) + 1.5)
+
+    ' Ensure Y-axis bounds include iCon if it is positive
+    If icon > 0 Then
+        If icon < yLogMin Then yLogMin = 10 ^ Int(Log(icon) / Log(10))
+        If icon > yLogMax Then yLogMax = 10 ^ (Int(Log(icon) / Log(10)) + 1)
+    End If
+
+    Dim logArr1() As Double, logArr2() As Double, i As Long
+    logArr1 = SanitizeForLog(id1, yLogMin)
+    logArr2 = SanitizeForLog(id2, yLogMin)
+    For i = 1 To UBound(logArr1)
+        rngLogId1.Cells(i, 1).Value = logArr1(i)
+    Next i
+    For i = 1 To UBound(logArr2)
+        rngLogId2.Cells(i, 1).Value = logArr2(i)
+    Next i
+
+    Set co = ws.ChartObjects.Add(Left:=cLeft, Top:=cTop, Width:=cWidth, Height:=cHeight)
+    co.Name = chtName
+    Set cht = co.Chart
+    cht.ChartType = xlXYScatterLines
+
+    Do While cht.SeriesCollection.Count > 0
+        cht.SeriesCollection(1).Delete
+    Loop
+
+    Set s1 = cht.SeriesCollection.NewSeries
+    s1.Name = "Vd = " & vd1Label
+    s1.XValues = rngVg1
+    s1.Values = rngLogId1
+    ApplyScientificSeriesStyle s1, 1, True, False
+
+    Set s2 = cht.SeriesCollection.NewSeries
+    s2.Name = "Vd = " & vd2Label
+    s2.XValues = rngVg2
+    s2.Values = rngLogId2
+    ApplyScientificSeriesStyle s2, 2, True, False
+
+    ' Add horizontal dotted line at I_con (must be > 0 for log scale)
+    If icon > 0 Then
+        Set sIcon = cht.SeriesCollection.NewSeries
+        sIcon.Name = "I_con = " & Format(icon, "0.0E+00") & " A"
+        sIcon.XValues = Array(xMin, xMax)
+        sIcon.Values = Array(icon, icon)
+        sIcon.MarkerStyle = xlMarkerStyleNone
+        With sIcon.Format.Line
+            .Visible = msoTrue
+            .ForeColor.RGB = RGB(80, 80, 80) ' Dark gray
+            .Weight = 1.25
+            .dashStyle = msoLineSysDot
+        End With
+    End If
+
+    ConfigurePublicationAxes cht, xMin, xMax, yLogMin, yLogMax, False, 0, 1, _
+        xTitleText, "Drain Current, |Ids| (A)", "", _
+        "0.0", "0.0E+00", "", True
+
+    With cht
+        .HasTitle = True
+        .chartTitle.Text = "Id-Vg Characteristics (Semi-Log)"
+        .chartTitle.Font.Name = "Arial"
+        .chartTitle.Font.Size = 11
+        .chartTitle.Font.Bold = True
+        .HasLegend = True
+        .legend.IncludeInLayout = False
+        .legend.Font.Name = "Arial"
+        .legend.Font.Size = 9
+        DoEvents
+        .legend.Left = .PlotArea.InsideLeft + 12
+        .legend.Top = .PlotArea.InsideTop + 10
+    End With
+
+    Set CreateSemiLogTransferChart2 = co
+End Function
+
+
+Private Sub ConfigurePublicationAxes(ByVal cht As Chart, _
+    ByVal xMin As Double, ByVal xMax As Double, _
+    ByVal y1Min As Double, ByVal y1Max As Double, _
+    ByVal hasSecondaryY As Boolean, _
+    ByVal y2Min As Double, ByVal y2Max As Double, _
+    ByVal xTitle As String, ByVal y1Title As String, ByVal y2Title As String, _
+    ByVal xNumFmt As String, ByVal y1NumFmt As String, ByVal y2NumFmt As String, _
+    Optional ByVal isLogY1 As Boolean = False)
+Dim axX As Axis, axY1 As Axis, axY2 As Axis
+Set axX = cht.Axes(xlCategory, xlPrimary)
+Set axY1 = cht.Axes(xlValue, xlPrimary)
+With axX
+    .MinimumScale = xMin
+    .MaximumScale = xMax
+    .TickLabels.NumberFormat = xNumFmt
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .dashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .dashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = xTitle
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+With axY1
+    If isLogY1 Then
+        .ScaleType = xlScaleLogarithmic
+        .LogBase = 10
+    Else
+        .ScaleType = xlScaleLinear
+    End If
+    .MinimumScale = y1Min
+    .MaximumScale = y1Max
+    .TickLabels.NumberFormat = y1NumFmt
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .dashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .dashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = y1Title
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+On Error Resume Next
+axY1.Crosses = xlCustom
+axY1.CrossesAt = y1Min
+axX.Crosses = xlCustom
+axX.CrossesAt = xMin
+On Error GoTo 0
+If hasSecondaryY Then
+    cht.HasAxis(xlValue, xlSecondary) = True
+    Set axY2 = cht.Axes(xlValue, xlSecondary)
+    With axY2
+        .MinimumScale = y2Min
+        .MaximumScale = y2Max
+        .TickLabels.NumberFormat = y2NumFmt
+        .TickLabels.Font.Name = "Arial"
+        .TickLabels.Font.Size = 9.5
+        .TickLabels.Font.Color = RGB(0, 0, 0)
+        .MajorTickMark = xlTickMarkInside
+        .MinorTickMark = xlTickMarkInside
+        .HasMajorGridlines = False
+        .HasMinorGridlines = False
+        .Format.Line.Visible = msoTrue
+        .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+        .Format.Line.Weight = 1.25
+        .HasTitle = True
+        .AxisTitle.Text = y2Title
+        .AxisTitle.Font.Name = "Arial"
+        .AxisTitle.Font.Size = 10.5
+        .AxisTitle.Font.Bold = True
+        .AxisTitle.Font.Color = RGB(0, 0, 0)
+        .AxisTitle.Orientation = xlDownward
+    End With
+    On Error Resume Next
+    axY2.Crosses = xlCustom
+    axY2.CrossesAt = y2Max
+    On Error GoTo 0
+End If
+With cht.PlotArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+End With
+With cht.ChartArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoFalse
+End With
+End Sub
+Private Sub ConfigureLinearOutputAxes(ByVal cht As Chart, _
+    ByVal xMin As Double, ByVal xMax As Double, _
+    ByVal yMin As Double, ByVal yMax As Double, _
+    ByVal xTitle As String, ByVal yTitle As String, _
+    ByVal chartTitleText As String)
+Dim axX As Axis, axY As Axis
+Set axX = cht.Axes(xlCategory, xlPrimary)
+Set axY = cht.Axes(xlValue, xlPrimary)
+With axX
+    .ScaleType = xlScaleLinear
+    .MinimumScale = xMin
+    .MaximumScale = xMax
+    .TickLabels.NumberFormat = "0.0"
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .dashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .dashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = xTitle
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+With axY
+    .ScaleType = xlScaleLinear
+    .MinimumScale = yMin
+    .MaximumScale = yMax
+    .TickLabels.NumberFormat = "0.0E+00"
+    .TickLabels.Font.Name = "Arial"
+    .TickLabels.Font.Size = 9.5
+    .TickLabels.Font.Color = RGB(0, 0, 0)
+    .MajorTickMark = xlTickMarkInside
+    .MinorTickMark = xlTickMarkInside
+    .HasMajorGridlines = True
+    .HasMinorGridlines = True
+    With .MajorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(220, 220, 220)
+        .Weight = 0.75
+        .dashStyle = msoLineSolid
+    End With
+    With .MinorGridlines.Format.Line
+        .Visible = msoTrue
+        .ForeColor.RGB = RGB(238, 238, 238)
+        .Weight = 0.5
+        .dashStyle = msoLineSysDot
+    End With
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+    .HasTitle = True
+    .AxisTitle.Text = yTitle
+    .AxisTitle.Font.Name = "Arial"
+    .AxisTitle.Font.Size = 10.5
+    .AxisTitle.Font.Bold = True
+    .AxisTitle.Font.Color = RGB(0, 0, 0)
+End With
+On Error Resume Next
+axY.Crosses = xlCustom
+axY.CrossesAt = yMin
+axX.Crosses = xlCustom
+axX.CrossesAt = xMin
+On Error GoTo 0
+With cht.PlotArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoTrue
+    .Format.Line.ForeColor.RGB = RGB(0, 0, 0)
+    .Format.Line.Weight = 1.25
+End With
+With cht.ChartArea
+    .Format.Fill.Visible = msoTrue
+    .Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+    .Format.Line.Visible = msoFalse
+End With
+With cht
+    .HasTitle = True
+    .chartTitle.Text = chartTitleText
+    .chartTitle.Font.Name = "Arial"
+    .chartTitle.Font.Size = 11.5
+    .chartTitle.Font.Bold = True
+    .chartTitle.Font.Color = RGB(0, 0, 0)
+End With
+End Sub
+Public Sub ApplyScientificSeriesStyle(ByVal s As Series, ByVal idx As Long, _
+    Optional ByVal hollowMarkers As Boolean = True, _
+    Optional ByVal smoothLine As Boolean = True)
+Dim paletteColor As Long
+Dim markerShape As XlMarkerStyle
+Dim dashPattern As MsoLineDashStyle
+Dim styleIdx As Long
+styleIdx = ((idx - 1) Mod 20) + 1
+Select Case styleIdx
+    Case 1: paletteColor = RGB(0, 114, 178): markerShape = xlMarkerStyleCircle: dashPattern = msoLineSolid
+    Case 2: paletteColor = RGB(213, 94, 0): markerShape = xlMarkerStyleSquare: dashPattern = msoLineSolid
+    Case 3: paletteColor = RGB(0, 158, 115): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineSolid
+    Case 4: paletteColor = RGB(204, 121, 167): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineSolid
+    Case 5: paletteColor = RGB(230, 159, 0): markerShape = xlMarkerStyleCircle: dashPattern = msoLineSolid
+    Case 6: paletteColor = RGB(86, 180, 233): markerShape = xlMarkerStyleSquare: dashPattern = msoLineSolid
+    Case 7: paletteColor = RGB(51, 34, 136): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineSolid
+    Case 8: paletteColor = RGB(136, 34, 85): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineSolid
+    Case 9: paletteColor = RGB(17, 119, 51): markerShape = xlMarkerStylePlus: dashPattern = msoLineSolid
+    Case 10: paletteColor = RGB(40, 40, 40): markerShape = xlMarkerStyleX: dashPattern = msoLineSolid
+    Case 11: paletteColor = RGB(0, 114, 178): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineDash
+    Case 12: paletteColor = RGB(213, 94, 0): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineDash
+    Case 13: paletteColor = RGB(0, 158, 115): markerShape = xlMarkerStyleCircle: dashPattern = msoLineDash
+    Case 14: paletteColor = RGB(204, 121, 167): markerShape = xlMarkerStyleSquare: dashPattern = msoLineDash
+    Case 15: paletteColor = RGB(230, 159, 0): markerShape = xlMarkerStyleDiamond: dashPattern = msoLineDashDot
+    Case 16: paletteColor = RGB(86, 180, 233): markerShape = xlMarkerStyleTriangle: dashPattern = msoLineDashDot
+    Case 17: paletteColor = RGB(51, 34, 136): markerShape = xlMarkerStyleSquare: dashPattern = msoLineLongDash
+    Case 18: paletteColor = RGB(136, 34, 85): markerShape = xlMarkerStyleCircle: dashPattern = msoLineLongDash
+    Case 19: paletteColor = RGB(17, 119, 51): markerShape = xlMarkerStyleStar: dashPattern = msoLineSysDot
+    Case 20: paletteColor = RGB(102, 102, 102): markerShape = xlMarkerStylePlus: dashPattern = msoLineLongDashDot
+End Select
+s.Smooth = smoothLine
+With s.Format.Line
+    .Visible = msoTrue
+    .ForeColor.RGB = paletteColor
+    .dashStyle = dashPattern
+    .Weight = 1.85
+End With
+s.MarkerStyle = markerShape
+s.MarkerSize = 5
+s.MarkerForegroundColor = paletteColor
+If markerShape = xlMarkerStylePlus Or markerShape = xlMarkerStyleX Or markerShape = xlMarkerStyleStar Then
+    s.MarkerBackgroundColor = xlColorIndexNone
+ElseIf hollowMarkers Then
+    s.MarkerBackgroundColor = RGB(255, 255, 255)
+Else
+    s.MarkerBackgroundColor = paletteColor
+End If
+End Sub
+
+' ==============================================================================
+' SECTION D: SHARED NUMERICAL SOLVERS, SWEEP EXTRACTORS & UTILITIES
+' ==============================================================================
+Private Sub ExtractIdVgSweepForWafer(ByRef dataArr As Variant, _
+    ByVal colWafer As Long, ByVal colShot As Long, ByVal colVg As Long, ByVal colVd As Long, ByVal colId As Long, _
+    ByVal targetWaferId As Double, ByVal targetVdAbs As Double, ByVal useAvg As Boolean, ByVal targetShot As Double, _
+    ByVal dictExclude As Object, ByVal isPMOS As Boolean, ByRef outVg() As Double, ByRef outId() As Double)
+
+Dim dictSum As Object, dictCnt As Object
+Set dictSum = CreateObject("Scripting.Dictionary")
+Set dictCnt = CreateObject("Scripting.Dictionary")
+
+Dim r As Long, sVal As Double, vgVal As Double, vdVal As Double, idVal As Double
+Dim keyStr As String, includeRow As Boolean
+
+For r = 1 To UBound(dataArr, 1)
+    If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+        If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+            If IsNumeric(dataArr(r, colShot)) And IsNumeric(dataArr(r, colVg)) And _
+                    IsNumeric(dataArr(r, colVd)) And IsNumeric(dataArr(r, colId)) Then
+                
+                sVal = CDbl(dataArr(r, colShot))
+                vdVal = CDbl(dataArr(r, colVd))
+                vgVal = CDbl(dataArr(r, colVg))
+                
+                If isPMOS Then
+                    vdVal = vdVal * (-1#)
+                    vgVal = vgVal * (-1#)
+                End If
+                vgVal = Round(vgVal, 6)
+                
+                If Abs(vdVal - targetVdAbs) <= 0.002 Then
+                    If useAvg Then
+                        includeRow = Not IsShotExcluded(dictExclude, sVal)
+                    Else
+                        includeRow = (Abs(sVal - targetShot) < 0.001)
+                    End If
+                    
+                    If includeRow Then
+                        idVal = Abs(CDbl(dataArr(r, colId)))
+                        keyStr = CStr(vgVal)
+                        If Not dictSum.exists(keyStr) Then
+                            dictSum.Add keyStr, idVal
+                            dictCnt.Add keyStr, 1&
+                        Else
+                            dictSum(keyStr) = dictSum(keyStr) + idVal
+                            dictCnt(keyStr) = dictCnt(keyStr) + 1&
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    End If
+Next r
+
+If dictSum.Count < 3 Then Exit Sub
+
+Dim n As Long, k As Variant, idx As Long
+n = dictSum.Count
+ReDim outVg(1 To n)
+ReDim outId(1 To n)
+
+idx = 1
+For Each k In dictSum.keys
+    outVg(idx) = CDbl(k)
+    outId(idx) = dictSum(k) / dictCnt(k)
+    idx = idx + 1
+Next k
+
+SortDualArrays outVg, outId
+End Sub
+
+Private Sub ComputeGmAndSqrt(ByRef vg() As Double, ByRef idArr() As Double, ByVal gateW As Double, _
+        ByRef outGm() As Double, Optional ByRef outSqrtId As Variant)
+
+Dim n As Long, i As Long, dId As Double, dVg As Double, rawGm As Double
+n = UBound(vg)
+ReDim outGm(1 To n)
+If Not IsMissing(outSqrtId) Then ReDim outSqrtId(1 To n)
+
+For i = 1 To n
+    If i = 1 Then
+        dId = idArr(2) - idArr(1)
+        dVg = vg(2) - vg(1)
+    ElseIf i = n Then
+        dId = idArr(n) - idArr(n - 1)
+        dVg = vg(n) - vg(n - 1)
+    Else
+        dId = idArr(i + 1) - idArr(i - 1)
+        dVg = vg(i + 1) - vg(i - 1)
+    End If
+    
+    If dVg <> 0 Then rawGm = (dId / dVg) Else rawGm = 0
+    outGm(i) = Application.WorksheetFunction.Max(0, (rawGm * 1000000#) / gateW)
+ If Not IsMissing(outSqrtId) Then outSqrtId(i) = Sqr(Abs(idArr(i)))
+Next i
+End Sub
+
+Private Sub AnalyzeLinearRegime(ByRef vg() As Double, ByRef idArr() As Double, ByRef gmArr() As Double, _
+    ByRef gmMax As Double, ByRef vgAtMax As Double, ByRef vthIntercept As Double, _
+    ByRef tanX() As Double, ByRef tanY() As Double)
+
+Dim i As Long, maxIdx As Long
+gmMax = -1
+maxIdx = 1
+For i = 1 To UBound(gmArr)
+    If gmArr(i) > gmMax Then
+        gmMax = gmArr(i)
+        maxIdx = i
+    End If
+Next i
+vgAtMax = vg(maxIdx)
+
+Dim slopeAV As Double
+If maxIdx = 1 Then
+    slopeAV = (idArr(2) - idArr(1)) / (vg(2) - vg(1))
+ElseIf maxIdx = UBound(vg) Then
+    slopeAV = (idArr(maxIdx) - idArr(maxIdx - 1)) / (vg(maxIdx) - vg(maxIdx - 1))
+Else
+    slopeAV = (idArr(maxIdx + 1) - idArr(maxIdx - 1)) / (vg(maxIdx + 1) - vg(maxIdx - 1))
+End If
+
+If slopeAV > 0 Then
+    vthIntercept = vg(maxIdx) - (idArr(maxIdx) / slopeAV)
+Else
+    vthIntercept = vg(maxIdx)
+End If
+
+ReDim tanX(1 To 2)
+ReDim tanY(1 To 2)
+tanX(1) = vthIntercept
+tanY(1) = 0
+tanX(2) = vg(UBound(vg))
+tanY(2) = slopeAV * (tanX(2) - vthIntercept)
+End Sub
+
+Private Sub AnalyzeSaturationSqrtRegime(ByRef vg() As Double, ByRef sqrtId() As Double, _
+    ByRef vtsOut As Double, ByRef maxSlope As Double, ByRef vgAtMax As Double, _
+    ByRef tanX() As Double, ByRef tanY() As Double)
+
+Dim n As Long, i As Long, maxIdx As Long, slp As Double
+n = UBound(vg)
+maxSlope = -1
+maxIdx = 1
+
+For i = 1 To n
+    If i = 1 Then
+        slp = (sqrtId(2) - sqrtId(1)) / (vg(2) - vg(1))
+    ElseIf i = n Then
+        slp = (sqrtId(n) - sqrtId(n - 1)) / (vg(n) - vg(n - 1))
+    Else
+        slp = (sqrtId(i + 1) - sqrtId(i - 1)) / (vg(i + 1) - vg(i - 1))
+    End If
+    If slp > maxSlope Then
+        maxSlope = slp
+        maxIdx = i
+    End If
+Next i
+
+vgAtMax = vg(maxIdx)
+If maxSlope > 0 Then
+    vtsOut = vg(maxIdx) - (sqrtId(maxIdx) / maxSlope)
+Else
+    vtsOut = vg(maxIdx)
+End If
+
+ReDim tanX(1 To 2)
+ReDim tanY(1 To 2)
+tanX(1) = vtsOut
+tanY(1) = 0
+tanX(2) = vg(n)
+tanY(2) = maxSlope * (tanX(2) - vtsOut)
+End Sub
+
+Private Function ComputeSubthresholdSwing(ByRef vg() As Double, ByRef idArr() As Double, ByVal vthMag As Double) As Double
+Dim n As Long, i As Long
+Dim minId As Double, maxId As Double, noiseFloor As Double
+Dim logI1 As Double, logI2 As Double, dLogI As Double, dVg As Double, ssCurr As Double, minSS As Double
+
+n = UBound(vg)
+minId = GetMinPositive(idArr)
+maxId = Application.WorksheetFunction.Max(idArr)
+noiseFloor = minId * 3#
+minSS = 1E+99
+
+For i = 2 To n - 1
+    If vg(i) < vthMag And idArr(i) > noiseFloor And idArr(i) < (maxId * 0.1) Then
+        If idArr(i + 1) > idArr(i) And idArr(i) > idArr(i - 1) And idArr(i - 1) > 0 Then
+            logI1 = Log(idArr(i - 1)) / Log(10#)
+logI2 = Log(idArr(i + 1)) / Log(10#)
+dLogI = logI2 - logI1
+            dVg = vg(i + 1) - vg(i - 1)
+            If dLogI > 0.01 And dVg > 0 Then
+                ssCurr = (dVg / dLogI) * 1000#
+                If ssCurr > 10# And ssCurr < minSS Then
+ minSS = ssCurr
+            End If
+        End If
+    End If
+End If
+Next i
+
+If minSS = 1E+99 Then ComputeSubthresholdSwing = 0# Else ComputeSubthresholdSwing = minSS
+ End Function
+
+Private Function ComputeConstantCurrentDIBL(ByRef vgLin() As Double, ByRef idLin() As Double, _
+    ByRef vgSat() As Double, ByRef idSat() As Double, _
+    ByVal vdLinMag As Double, ByVal vdSatMag As Double, _
+    ByVal gateWidthUm As Double, ByRef outIsSignificant As Boolean) As Double
+Dim iRef As Double, dVd As Double
+iRef = DIBL_IREF_PER_UM * gateWidthUm
+dVd = vdSatMag - vdLinMag
+
+If dVd <= 0.01 Then
+outIsSignificant = False
+ComputeConstantCurrentDIBL = 0#
+Exit Function
+End If
+
+Dim vgLinAtIref As Double, vgSatAtIref As Double
+Dim foundLin As Boolean, foundSat As Boolean
+
+vgLinAtIref = InterpolateVgAtCurrentLog(vgLin, idLin, iRef, foundLin)
+vgSatAtIref = InterpolateVgAtCurrentLog(vgSat, idSat, iRef, foundSat)
+
+If Not foundLin Or Not foundSat Then
+outIsSignificant = False
+ComputeConstantCurrentDIBL = 0#
+Exit Function
+End If
+
+Dim diblVal As Double
+diblVal = ((vgLinAtIref - vgSatAtIref) / dVd) * 1000#
+outIsSignificant = (Abs(diblVal) >= DIBL_THRESHOLD_MV_V)
+ComputeConstantCurrentDIBL = diblVal
+End Function
+
+Private Function InterpolateVgAtCurrentLog(ByRef vg() As Double, ByRef idArr() As Double, _
+    ByVal targetId As Double, ByRef outFound As Boolean) As Double
+Dim i As Long, n As Long
+Dim logTarget As Double, logI1 As Double, logI2 As Double, frac As Double
+n = UBound(vg)
+outFound = False
+If targetId <= 0 Then Exit Function
+logTarget = Log(targetId)
+
+For i = 1 To n - 1
+If idArr(i) > 0 And idArr(i + 1) > 0 Then
+    If (idArr(i) <= targetId And idArr(i + 1) >= targetId) Or _
+            (idArr(i) >= targetId And idArr(i + 1) <= targetId) Then
+        logI1 = Log(idArr(i))
+        logI2 = Log(idArr(i + 1))
+        If Abs(logI2 - logI1) > 0.0000001 Then
+            frac = (logTarget - logI1) / (logI2 - logI1)
+            InterpolateVgAtCurrentLog = vg(i) + frac * (vg(i + 1) - vg(i))
+        Else
+            InterpolateVgAtCurrentLog = vg(i)
+        End If
+        outFound = True
+        Exit Function
+    End If
+End If
+Next i
+End Function
+
+Private Function DetectDominantVdForWafer(ByRef dataArr As Variant, ByVal colWafer As Long, _
+    ByVal colVd As Long, ByVal targetWaferId As Double) As Double
+Dim r As Long, currVal As Double, maxAbs As Double, bestSigned As Double
+maxAbs = 0#
+bestSigned = 0#
+For r = 1 To UBound(dataArr, 1)
+If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+    If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+        If IsNumeric(dataArr(r, colVd)) And Not IsEmpty(dataArr(r, colVd)) Then
+            currVal = CDbl(dataArr(r, colVd))
+            If Abs(currVal) > maxAbs Then
+                maxAbs = Abs(currVal)
+                bestSigned = currVal
+            End If
+        End If
+    End If
+End If
+Next r
+DetectDominantVdForWafer = bestSigned
+End Function
+Private Function DetectPolarityAndVdLevelsForWafer(ByRef dataArr As Variant, ByVal colWafer As Long, ByVal colVd As Long, _
+    ByVal targetWaferId As Double, ByRef outDomSignedVd As Double, _
+    ByRef outVdLinMag As Double, ByRef outVdSatMag As Double) As Boolean
+Dim dictVd As Object
+Set dictVd = CreateObject("Scripting.Dictionary")
+Dim r As Long
+Dim currVal As Double, absRounded As Double
+Dim maxAbsVal As Double, bestSignedVal As Double
+Dim keyStr As String
+maxAbsVal = 0#
+bestSignedVal = 0#
+For r = 1 To UBound(dataArr, 1)
+If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+    If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+        If IsNumeric(dataArr(r, colVd)) And Not IsEmpty(dataArr(r, colVd)) Then
+            currVal = CDbl(dataArr(r, colVd))
+            absRounded = Round(Abs(currVal), 4)
+            If absRounded > 0.001 Then
+                If absRounded > maxAbsVal Then
+                    maxAbsVal = absRounded
+                    bestSignedVal = currVal
+                End If
+                keyStr = CStr(absRounded)
+                If Not dictVd.exists(keyStr) Then dictVd.Add keyStr, absRounded
+            End If
+        End If
+    End If
+End If
+Next r
+If dictVd.Count < 2 Then
+DetectPolarityAndVdLevelsForWafer = False
+Exit Function
+End If
+Dim k As Variant, v As Double
+Dim minMag As Double, maxMag As Double
+minMag = 1E+99
+maxMag = -1#
+For Each k In dictVd.keys
+v = dictVd(k)
+If v < minMag Then minMag = v
+If v > maxMag Then maxMag = v
+Next k
+If minMag >= maxMag Or bestSignedVal = 0# Then
+DetectPolarityAndVdLevelsForWafer = False
+Exit Function
+End If
+outDomSignedVd = bestSignedVal
+outVdLinMag = minMag
+outVdSatMag = maxMag
+DetectPolarityAndVdLevelsForWafer = True
+End Function
+Private Function GetSortedKeysAsDouble(ByVal dictObj As Object) As Double()
+Dim res() As Double
+If dictObj.Count = 0 Then
+GetSortedKeysAsDouble = res
+Exit Function
+End If
+ReDim res(1 To dictObj.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictObj.keys
+res(idx) = CDbl(k)
+idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+For j = i + 1 To UBound(res)
+    If res(i) > res(j) Then
+        tmp = res(i): res(i) = res(j): res(j) = tmp
+    End If
+Next j
+Next i
+GetSortedKeysAsDouble = res
+End Function
+Private Sub BuildSortedSweepFromPair(ByVal pairArr As Variant, ByRef outVd() As Double, ByRef outId() As Double)
+Erase outVd
+Erase outId
+Dim dictSum As Object, dictCnt As Object
+Set dictSum = pairArr(0)
+Set dictCnt = pairArr(1)
+Dim n As Long, k As Variant, idx As Long
+n = dictSum.Count
+If n < 3 Then Exit Sub
+ReDim outVd(1 To n)
+ReDim outId(1 To n)
+idx = 1
+For Each k In dictSum.keys
+outVd(idx) = CDbl(k)
+outId(idx) = dictSum(k) / dictCnt(k)
+idx = idx + 1
+Next k
+SortDualArrays outVd, outId
+End Sub
+Private Sub WriteIdVgProcessedData(ByVal ws As Worksheet, _
+    ByRef vgL() As Double, ByRef idL() As Double, ByRef gmL() As Double, _
+    ByRef txL() As Double, ByRef tyL() As Double, _
+    ByRef vgS() As Double, ByRef idS() As Double, ByRef gmS() As Double, ByRef sqS() As Double, _
+    ByRef txS() As Double, ByRef tyS() As Double, ByRef txSq() As Double, ByRef tySq() As Double)
+Dim i As Long
+ws.Range("AA1:AO1").Value = Array( _
+    "Vg_Lin(V)", "Id_Lin(A)", "gm_Lin(" & ChrW(956) & "S/" & ChrW(956) & "m)", "TanX_Lin", "TanY_Lin", _
+    "Vg_Sat(V)", "Id_Sat(A)", "gm_Sat(" & ChrW(956) & "S/" & ChrW(956) & "m)", "SqrtId_Sat", _
+    "TanX_Sat", "TanY_Sat", "TanX_Sqrt", "TanY_Sqrt", "LogId_Lin", "LogId_Sat")
+For i = 1 To UBound(vgL)
+ws.Cells(i + 1, 27).Value = vgL(i)
+ws.Cells(i + 1, 28).Value = idL(i)
+ws.Cells(i + 1, 29).Value = gmL(i)
+Next i
+For i = 1 To 2
+ws.Cells(i + 1, 30).Value = txL(i)
+ws.Cells(i + 1, 31).Value = tyL(i)
+Next i
+For i = 1 To UBound(vgS)
+ws.Cells(i + 1, 32).Value = vgS(i)
+ws.Cells(i + 1, 33).Value = idS(i)
+ws.Cells(i + 1, 34).Value = gmS(i)
+ws.Cells(i + 1, 35).Value = sqS(i)
+Next i
+For i = 1 To 2
+ws.Cells(i + 1, 36).Value = txS(i)
+ws.Cells(i + 1, 37).Value = tyS(i)
+ws.Cells(i + 1, 38).Value = txSq(i)
+ws.Cells(i + 1, 39).Value = tySq(i)
+Next i
+End Sub
+Private Sub ExportChartAsImage(ByVal co As ChartObject, ByVal outFile As String)
+If Dir(outFile) <> "" Then
+On Error Resume Next
+SetAttr outFile, vbNormal
+Kill outFile
+On Error GoTo 0
+End If
+Application.ScreenUpdating = True
+co.Activate
+co.Chart.Refresh
+DoEvents
+co.Chart.Export fileName:=outFile, FilterName:="PNG"
+Application.ScreenUpdating = False
+End Sub
+Private Sub ExportRangeAsHighResImage(ByVal ws As Worksheet, ByVal targetRng As Range, ByVal outFile As String)
+Dim tmpCo As ChartObject
+Dim scaleFactor As Double
+scaleFactor = 3#
+If Dir(outFile) <> "" Then
+On Error Resume Next
+SetAttr outFile, vbNormal
+Kill outFile
+On Error GoTo 0
+End If
+Application.ScreenUpdating = True
+ws.Activate
+targetRng.CopyPicture Appearance:=xlScreen, Format:=xlPicture
+DoEvents
+Set tmpCo = ws.ChartObjects.Add( _
+    Left:=targetRng.Left + 650, _
+    Top:=targetRng.Top, _
+    Width:=(targetRng.Width + 4) * scaleFactor, _
+    Height:=(targetRng.Height + 4) * scaleFactor)
+With tmpCo
+.Chart.ChartArea.Format.Line.Visible = msoFalse
+.Chart.ChartArea.Format.Fill.ForeColor.RGB = RGB(255, 255, 255)
+.Activate
+.Chart.Paste
+DoEvents
+If .Chart.Shapes.Count > 0 Then
+    With .Chart.Shapes(1)
+        .LockAspectRatio = msoTrue
+        .Left = 6
+        .Top = 6
+        .Width = tmpCo.Width - 12
+    End With
+End If
+DoEvents
+.Chart.Export fileName:=outFile, FilterName:="PNG"
+.Delete
+End With
+Application.ScreenUpdating = False
+End Sub
+Private Function ParseNumberSet(ByVal rawList As String) As Object
+Dim dict As Object
+Set dict = CreateObject("Scripting.Dictionary")
+If Trim(rawList) = "" Then
+Set ParseNumberSet = dict
+Exit Function
+End If
+Dim parts As Variant, tok As Variant, numVal As Double, keyStr As String
+parts = Split(rawList, ",")
+For Each tok In parts
+If IsNumeric(Trim(CStr(tok))) Then
+    numVal = CDbl(Trim(CStr(tok)))
+    keyStr = CStr(Round(numVal, 4))
+    If Not dict.exists(keyStr) Then dict.Add keyStr, numVal
+End If
+Next tok
+Set ParseNumberSet = dict
+End Function
+Private Function IsShotExcluded(ByVal dictExclude As Object, ByVal shotVal As Double) As Boolean
+If dictExclude Is Nothing Then
+IsShotExcluded = False
+Else
+IsShotExcluded = dictExclude.exists(CStr(Round(shotVal, 4)))
+End If
+End Function
+Private Function GetUniqueNumericWaferIDs(ByRef dataArr As Variant, ByVal colWafer As Long) As Double()
+Dim dictW As Object
+Set dictW = CreateObject("Scripting.Dictionary")
+Dim r As Long, wVal As Double, keyStr As String
+For r = 1 To UBound(dataArr, 1)
+If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+    wVal = CDbl(dataArr(r, colWafer))
+    keyStr = CStr(Round(wVal, 4))
+    If Not dictW.exists(keyStr) Then dictW.Add keyStr, wVal
+End If
+Next r
+Dim res() As Double
+If dictW.Count = 0 Then
+GetUniqueNumericWaferIDs = res
+Exit Function
+End If
+ReDim res(1 To dictW.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictW.keys
+res(idx) = dictW(k)
+idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+For j = i + 1 To UBound(res)
+    If res(i) > res(j) Then
+        tmp = res(i): res(i) = res(j): res(j) = tmp
+    End If
+Next j
+Next i
+GetUniqueNumericWaferIDs = res
+End Function
+Private Function GetUniqueShotsForWafer(ByRef dataArr As Variant, ByVal colWafer As Long, _
+    ByVal colShot As Long, ByVal targetWaferId As Double) As Double()
+Dim dictS As Object
+Set dictS = CreateObject("Scripting.Dictionary")
+Dim r As Long, sVal As Double, keyStr As String
+For r = 1 To UBound(dataArr, 1)
+If IsNumeric(dataArr(r, colWafer)) And Not IsEmpty(dataArr(r, colWafer)) Then
+    If Abs(CDbl(dataArr(r, colWafer)) - targetWaferId) < 0.0001 Then
+        If IsNumeric(dataArr(r, colShot)) And Not IsEmpty(dataArr(r, colShot)) Then
+            sVal = CDbl(dataArr(r, colShot))
+            keyStr = CStr(Round(sVal, 4))
+            If Not dictS.exists(keyStr) Then dictS.Add keyStr, sVal
+        End If
+    End If
+End If
+Next r
+Dim res() As Double
+If dictS.Count = 0 Then
+GetUniqueShotsForWafer = res
+Exit Function
+End If
+ReDim res(1 To dictS.Count)
+Dim k As Variant, idx As Long
+idx = 1
+For Each k In dictS.keys
+res(idx) = dictS(k)
+idx = idx + 1
+Next k
+Dim i As Long, j As Long, tmp As Double
+For i = 1 To UBound(res) - 1
+For j = i + 1 To UBound(res)
+    If res(i) > res(j) Then
+        tmp = res(i): res(i) = res(j): res(j) = tmp
+    End If
+Next j
+Next i
+GetUniqueShotsForWafer = res
+End Function
+Private Function ShotExistsInArray(ByRef arr() As Double, ByVal targetVal As Double) As Boolean
+Dim i As Long
+For i = LBound(arr) To UBound(arr)
+If Abs(arr(i) - targetVal) < 0.001 Then
+    ShotExistsInArray = True
+    Exit Function
+End If
+Next i
+ShotExistsInArray = False
+End Function
+Private Function FormatCleanNumber(ByVal numVal As Double) As String
+If Abs(numVal - Round(numVal, 0)) < 0.0001 Then
+FormatCleanNumber = CStr(CLng(Round(numVal, 0)))
+Else
+FormatCleanNumber = CStr(Round(numVal, 4))
+End If
+End Function
+Private Function FindHeaderColumn(ByVal ws As Worksheet, ByVal headerName As String) As Long
+Dim lastCol As Long, c As Long
+lastCol = ws.Cells(1, ws.Columns.Count).End(xlToLeft).Column
+For c = 1 To lastCol
+If StrComp(Trim(CStr(ws.Cells(1, c).Value)), headerName, vbTextCompare) = 0 Then
+    FindHeaderColumn = c
+    Exit Function
+End If
+Next c
+FindHeaderColumn = 0
+End Function
+Private Function SanitizeFileNamePart(ByVal rawText As String) As String
+Dim badChars As Variant, ch As Variant, res As String
+res = Trim(rawText)
+badChars = Array(Chr$(92), "/", ":", "*", "?", """", "<", ">", "|", " ", "[", "]")
+For Each ch In badChars
+res = Replace(res, CStr(ch), "_")
+Next ch
+SanitizeFileNamePart = res
+End Function
+Private Function GetUniqueSheetName(ByVal wb As Workbook, ByVal baseName As String) As String
+Dim cleanBase As String, candidate As String, suffixNum As Long
+cleanBase = Left$(SanitizeFileNamePart(baseName), 31)
+DeleteSheetIfExists wb, cleanBase
+candidate = cleanBase
+suffixNum = 1
+Do While SheetExists(wb, candidate)
+suffixNum = suffixNum + 1
+candidate = Left$(cleanBase, 31 - Len("" & CStr(suffixNum))) & "" & CStr(suffixNum)
+Loop
+GetUniqueSheetName = candidate
+End Function
+Private Function SheetExists(ByVal wb As Workbook, ByVal sName As String) As Boolean
+Dim sh As Object
+For Each sh In wb.Sheets
+If StrComp(sh.Name, sName, vbTextCompare) = 0 Then
+    SheetExists = True
+    Exit Function
+End If
+Next sh
+SheetExists = False
+End Function
+Private Sub DeleteSheetIfExists(ByVal wb As Workbook, ByVal sName As String)
+Dim sh As Object
+For Each sh In wb.Sheets
+If StrComp(sh.Name, sName, vbTextCompare) = 0 Then
+    sh.Delete
+    Exit Sub
+End If
+Next sh
+End Sub
+Private Sub SortDualArrays(ByRef xArr() As Double, ByRef yArr() As Double)
+Dim i As Long, j As Long, tmpX As Double, tmpY As Double
+For i = LBound(xArr) To UBound(xArr) - 1
+For j = i + 1 To UBound(xArr)
+    If xArr(i) > xArr(j) Then
+        tmpX = xArr(i): xArr(i) = xArr(j): xArr(j) = tmpX
+        tmpY = yArr(i): yArr(i) = yArr(j): yArr(j) = tmpY
+    End If
+Next j
+Next i
+End Sub
+Private Function GetMinPositive(ByRef arr() As Double) As Double
+Dim i As Long, m As Double
+m = 1E+99
+For i = LBound(arr) To UBound(arr)
+If arr(i) > 0 And arr(i) < m Then m = arr(i)
+Next i
+If m = 1E+99 Then m = 0.00000000000001
+GetMinPositive = m
+End Function
+Private Function SanitizeForLog(ByRef arr() As Double, ByVal floorVal As Double) As Double()
+Dim res() As Double, i As Long
+ReDim res(LBound(arr) To UBound(arr))
+For i = LBound(arr) To UBound(arr)
+If arr(i) <= 0 Then res(i) = floorVal Else res(i) = arr(i)
+Next i
+SanitizeForLog = res
+End Function
+Private Function IsArrayAllocated(ByRef arr As Variant) As Boolean
+On Error Resume Next
+IsArrayAllocated = IsArray(arr) And (Not IsError(LBound(arr))) And (LBound(arr) <= UBound(arr))
+On Error GoTo 0
+End Function
+Private Function GetFileBaseName(ByVal fileName As String) As String
+Dim dotPos As Long
+dotPos = InStrRev(fileName, ".")
+If dotPos > 1 Then GetFileBaseName = Left(fileName, dotPos - 1) Else GetFileBaseName = fileName
+End Function
+
+
+
+Private Function FindVgAtConstantId(ByRef vgArr() As Double, ByRef idArr() As Double, _
+                                    ByVal targetId As Double, ByVal isPMOS As Boolean) As Double
+    ' Finds Vg where Id crosses targetId using log-linear interpolation.
+    ' Returns NaN-equivalent (-9999#) if targetId is outside the sweep range.
+    
+    Dim i As Long
+    Dim id1 As Double, id2 As Double, vg1 As Double, vg2 As Double
+    Dim logId1 As Double, logId2 As Double, logTarget As Double
+    Dim vgMag As Double
+    
+    FindVgAtConstantId = -9999# ' Sentinel value if no intersection is found
+    If targetId <= 0# Then Exit Function
+    
+    For i = LBound(idArr) To UBound(idArr) - 1
+        id1 = Abs(idArr(i))
+        id2 = Abs(idArr(i + 1))
+        
+        ' Check if targetId falls between consecutive points (works for ascending or descending sweeps)
+        If (id1 <= targetId And id2 >= targetId) Or (id1 >= targetId And id2 <= targetId) Then
+            vg1 = Abs(vgArr(i))
+            vg2 = Abs(vgArr(i + 1))
+            
+            If id1 = id2 Then
+                vgMag = vg1
+            ElseIf id1 > 0# And id2 > 0# Then
+                ' Log-linear interpolation (accurate for exponential subthreshold & linear turn-on)
+                logId1 = Log(id1)
+                logId2 = Log(id2)
+                logTarget = Log(targetId)
+                vgMag = vg1 + (vg2 - vg1) * ((logTarget - logId1) / (logId2 - logId1))
+            Else
+                ' Fallback to standard linear interpolation if a point is 0
+                vgMag = vg1 + (vg2 - vg1) * ((targetId - id1) / (id2 - id1))
+            End If
+            
+            ' Apply sign convention matching vtlSigned / vtsSigned
+            If isPMOS Then
+                FindVgAtConstantId = -vgMag
+            Else
+                FindVgAtConstantId = vgMag
+            End If
+            
+            Exit Function
+        End If
+    Next i
+End Function
